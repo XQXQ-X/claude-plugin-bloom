@@ -1,0 +1,91 @@
+"""Gives Claude its hands: an MCP server that passes tool calls to the running Bloom app."""
+import json
+import sys
+
+from link import call
+
+X = {"type": "integer", "description": "Pixels from the left of the latest screenshot"}
+Y = {"type": "integer", "description": "Pixels from the top of the latest screenshot"}
+SCREEN = {"type": "integer", "description": "Screen number, 1 is the main one. Default 1."}
+CAPTION = {"type": "string", "description": "Two to seven words shown to the user"}
+
+
+def tool(name, description, props, required=()):
+    return {"name": name, "description": description,
+            "inputSchema": {"type": "object", "properties": props, "required": list(required)}}
+
+
+TOOLS = [
+    tool("screenshot", "Look at the screen. Set wait to pause first while something loads.",
+         {"screen": SCREEN, "wait": {"type": "number", "description": "Seconds to wait first, up to 10"}}),
+    tool("click", "Move the cursor to a point and click.",
+         {"x": X, "y": Y, "caption": CAPTION, "screen": SCREEN,
+          "button": {"type": "string", "enum": ["left", "right", "middle"]},
+          "count": {"type": "integer", "enum": [1, 2, 3], "description": "2 for a double click"}},
+         ("x", "y", "caption")),
+    tool("type", "Type text where the keyboard focus is. A newline presses Enter.",
+         {"text": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("text", "caption")),
+    tool("press", "Press a key or a shortcut, such as enter, ctrl+s or alt+tab.",
+         {"keys": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("keys", "caption")),
+    tool("scroll", "Scroll at a point. Positive amounts go down, negative go up.",
+         {"x": X, "y": Y, "amount": {"type": "integer", "description": "Wheel notches"},
+          "caption": CAPTION, "screen": SCREEN}, ("x", "y", "amount", "caption")),
+    tool("drag", "Hold the left button at one point and release it at another.",
+         {"x": X, "y": Y, "to_x": X, "to_y": Y, "caption": CAPTION, "screen": SCREEN},
+         ("x", "y", "to_x", "to_y", "caption")),
+    tool("point", "Show the user where something is, without clicking.",
+         {"x": X, "y": Y, "caption": CAPTION, "screen": SCREEN}, ("x", "y", "caption")),
+    tool("open_url", "Open a web page in the user's browser.",
+         {"url": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("url", "caption")),
+    tool("confirm", "Ask the user to allow one specific action, and wait for the answer.",
+         {"question": {"type": "string", "description": "Exactly what will happen, under 90 characters"}},
+         ("question",)),
+]
+NAMES = {t["name"] for t in TOOLS}
+
+
+def run(name, args):
+    if name not in NAMES:
+        raise RuntimeError(f"No tool called {name}")
+    out = call(name, **args)
+    content = [{"type": "text", "text": out["text"]}]
+    if out.get("image"):
+        content.append({"type": "image", "data": out["image"], "mimeType": "image/jpeg"})
+    return {"content": content, "isError": not out["ok"]}
+
+
+def handle(msg):
+    method, params = msg.get("method"), msg.get("params") or {}
+    if method == "initialize":
+        return {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "bloom", "version": "1.0"}}
+    if method == "tools/list":
+        return {"tools": TOOLS}
+    if method == "tools/call":
+        try:
+            return run(params["name"], params.get("arguments") or {})
+        except Exception as e:
+            return {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    return {} if method == "ping" else None
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        msg = json.loads(line)
+        if "id" not in msg or "method" not in msg:
+            continue
+        result = handle(msg)
+        reply = {"jsonrpc": "2.0", "id": msg["id"]}
+        if result is None:
+            reply["error"] = {"code": -32601, "message": "Method not found"}
+        else:
+            reply["result"] = result
+        print(json.dumps(reply), flush=True)
+
+
+if __name__ == "__main__":
+    main()
