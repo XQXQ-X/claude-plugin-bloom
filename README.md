@@ -7,7 +7,8 @@ This plugin opens Bloom from Claude Code, or brings it back if it is minimised.
 ## What you need
 
 - Windows
-- Claude Code
+- [Claude Code](https://claude.com/claude-code) in the terminal
+- [Git for Windows](https://git-scm.com/downloads/win), which Claude Code uses to download the plugin
 - Python, with `pythonw` on your PATH
 - Four Python packages:
 
@@ -17,12 +18,14 @@ pip install pillow numpy mss sounddevice
 
 ## Download
 
-In Claude Code, run these two commands:
+Open PowerShell and run these two commands:
 
 ```
-/plugin marketplace add XQXQ-X/claude-plugin-bloom
-/plugin install bloom@bloom-on-this-pc
+claude plugin marketplace add XQXQ-X/claude-plugin-bloom
+claude plugin install bloom@bloom-on-this-pc
 ```
+
+Then start a new Claude Code session. If you have only just installed Git, open a new PowerShell window first. Run these in PowerShell rather than in the Claude desktop app, where `/plugin` commands only open Settings.
 
 If you only want the files, click the green **Code** button at the top of this page, then **Download ZIP**.
 
