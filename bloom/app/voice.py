@@ -2,11 +2,10 @@
 import json
 import queue
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
-NO_WINDOW = 0x08000000
+from system import HIDDEN, python
 
 
 class Voice:
@@ -24,11 +23,10 @@ class Voice:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return
-            python = str(Path(sys.executable).with_name("python.exe"))
             with open(self.folder / "ear.log", "a", encoding="utf-8") as log:
-                self.proc = subprocess.Popen([python, str(Path(__file__).with_name("ear.py"))],
+                self.proc = subprocess.Popen([python(), str(Path(__file__).with_name("ear.py"))],
                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
-                                             encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+                                             encoding="utf-8", errors="replace", **HIDDEN)
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
 
     def _read(self, proc):

@@ -8,12 +8,11 @@ import threading
 import time
 import webbrowser
 
-import mss
 import numpy as np
 from PIL import Image
 
-import win
 from link import LINK
+from system import win
 
 MAX_WIDTH = 1440  # screenshots are scaled down to this before Claude sees them
 
@@ -52,8 +51,7 @@ class Hands:
 
     def _place(self, x, y):
         with self.mouse_lock:
-            win.u32.SetCursorPos(int(x), int(y))
-            self.expected = win.cursor_pos()
+            self.expected = win.place(x, y)
 
     def _check(self, epoch):
         if epoch != self.epoch:
@@ -97,8 +95,7 @@ class Hands:
         """A sprinkling of the screen's pixels, without Bloom's own."""
         mon, _ = self._screen(screen)
         win.hide_from_capture(self.ui.hwnds, True)
-        with mss.MSS() as m:
-            return np.frombuffer(m.grab(mon).bgra, np.uint8)[::101].astype(np.int16)
+        return win.glance_at(mon)
 
     @staticmethod
     def _differs(a, b):
@@ -106,9 +103,7 @@ class Hands:
 
     # -- helpers
     def _screens(self):
-        with mss.MSS() as m:
-            mons = m.monitors[1:]
-        return sorted(mons, key=lambda r: (r["left"], r["top"]) != (0, 0))  # main screen first
+        return sorted(win.screens(), key=lambda r: (r["left"], r["top"]) != (0, 0))  # main screen first
 
     def _screen(self, n):
         mons = self._screens()
@@ -128,13 +123,13 @@ class Hands:
         mon, count = self._screen(screen)
         win.hide_from_capture(self.ui.hwnds, True)
         try:
-            with mss.MSS() as m:
-                shot = m.grab(mon)
+            img = win.picture_of(mon)
         finally:
             win.hide_from_capture(self.ui.hwnds, False)
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-        if img.width > MAX_WIDTH:
-            img = img.resize((MAX_WIDTH, round(img.height * MAX_WIDTH / img.width)), Image.LANCZOS)
+        # what Claude measures in the picture has to match _to_pixels, whatever size the picture arrived in
+        wide = min(MAX_WIDTH, mon["width"])
+        if img.width != wide:
+            img = img.resize((wide, round(mon["height"] * wide / mon["width"])), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=85)
         return {"ok": True, "image": base64.b64encode(buf.getvalue()).decode(),
@@ -153,6 +148,8 @@ class Hands:
             return {"ok": True, "text": "Done."}
         if cmd not in self.actions:
             return {"ok": False, "text": f"Unknown command {cmd}"}
+        if why := win.blocked(cmd):
+            return {"ok": False, "text": why}
         epoch = self.epoch
         with self.lock:
             self.doing = epoch
@@ -191,7 +188,7 @@ class Hands:
         a, b = self._to_pixels(x, y, screen), self._to_pixels(to_x, to_y, screen)
         self._glide(*a, epoch)
         self._place(*a)
-        win.mouse(0x2)
+        win.hold_button(True)
         try:
             for i in range(1, 41):
                 self._check(epoch)
@@ -201,7 +198,7 @@ class Hands:
                 self.ui.post("jump", tuple(p))
                 time.sleep(0.012)
         finally:
-            win.mouse(0x4)
+            win.hold_button(False)
         self._sleep(0.5, epoch)
         return self._look(screen)
 
@@ -212,7 +209,7 @@ class Hands:
         amount = max(-50, min(50, amount))
         for _ in range(abs(amount)):
             self._check(epoch)
-            win.mouse(0x800, -120 if amount > 0 else 120)
+            win.wheel(amount > 0)
             time.sleep(0.03)
         self._sleep(0.5, epoch)
         return self._look(screen)

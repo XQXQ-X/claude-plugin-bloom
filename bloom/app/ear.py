@@ -8,6 +8,7 @@ import collections
 import ctypes
 import gc
 import json
+import os
 import queue
 import re
 import sys
@@ -18,6 +19,7 @@ import numpy as np
 
 from setup_voice import LIB, MODEL, ready
 
+MAC = sys.platform == "darwin"
 RATE, BLOCK = 16000, 320            # 20 ms of sound at a time
 SECOND = RATE // BLOCK              # blocks in a second
 DEAD = -85                          # dB; a microphone that never gets louder than this is muted
@@ -143,7 +145,7 @@ class Source:
         self.blocks = collections.deque(maxlen=5 * SECOND)
         self.stream = sd.InputStream(
             device=index, samplerate=RATE, channels=1, blocksize=BLOCK, dtype="float32",
-            extra_settings=sd.WasapiSettings(auto_convert=True),
+            extra_settings=None if MAC else sd.WasapiSettings(auto_convert=True),
             callback=lambda data, n, when, flags: inbox.put(("sound", (self, data[:, 0].copy()))))
         self.stream.start()
 
@@ -152,11 +154,11 @@ class Source:
 
 
 def microphones():
-    """[(index, name)], the Windows default first."""
+    """[(index, name)], the system's default first."""
     import sounddevice as sd
     sd._terminate()  # looks again, so that a microphone plugged in later is found
     sd._initialize()
-    api = next(a for a in sd.query_hostapis() if "WASAPI" in a["name"])
+    api = next(a for a in sd.query_hostapis() if ("Core Audio" if MAC else "WASAPI") in a["name"])
     found = [(i, sd.query_devices(i)["name"]) for i in api["devices"] if sd.query_devices(i)["max_input_channels"]]
     found = [(i, n) for i, n in found if not IGNORE.search(n)]
     return sorted(found, key=lambda m: m[0] != api["default_input_device"])
@@ -203,7 +205,8 @@ class Ear:
         if mic in names:
             mics = [m for m in mics if m[1] == mic]
         else:  # all of them, but opening a Bluetooth headset's microphone would spoil its sound
-            mics = [m for i, m in enumerate(mics) if i == 0 or "hands-free" not in m[1].lower()][:4]
+            # (on a Mac only the default one: others can be AirPods, or an iPhone that would light up)
+            mics = mics[:1] if MAC else [m for i, m in enumerate(mics) if i == 0 or "hands-free" not in m[1].lower()][:4]
         for index, name in mics:
             try:
                 self.sources.append(Source(index, name, self.inbox))
@@ -440,7 +443,10 @@ def main():
     if not ready():
         emit("error", "The speech engine isn't downloaded yet. Run setup_voice.py once.")
         return
-    ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)  # everything else on the PC goes first
+    if MAC:  # everything else goes first
+        os.nice(5)
+    else:
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)
     ear = Ear(emit)
     threading.Thread(target=listen_for_orders, daemon=True).start()
     emit("mics", [n for _, n in microphones()])

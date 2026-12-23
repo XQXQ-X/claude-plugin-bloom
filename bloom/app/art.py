@@ -7,9 +7,9 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 import models
-import win
+from system import MAC, win
 
-S = win.u32.GetDpiForSystem() / 96  # display scaling
+S = win.scale()                     # display scaling
 SS = 4                              # draw this much larger, then shrink for smooth edges
 
 CREAM = (255, 247, 239)
@@ -30,6 +30,8 @@ def px(n):
 
 @functools.cache
 def font(size, bold=True):
+    if MAC:
+        return win.font(px(size), bold)
     return ImageFont.truetype("seguisb.ttf" if bold else "segoeui.ttf", px(size))
 
 

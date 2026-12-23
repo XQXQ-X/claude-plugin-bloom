@@ -3,9 +3,33 @@ import type { EngineInterface, Register } from 'claude-code'
 // The Bloom flower as base64, read once.
 let flower: string | undefined
 
+async function isMac($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.session.info()).platform === 'macos'
+  } catch {
+    return false
+  }
+}
+
+/** On a Mac, the first time opens a Terminal window that sets Bloom up. */
+async function openOnMac($: EngineInterface, app: string): Promise<string> {
+  try {
+    const { exitCode } = await $.process.run(['/bin/bash', `${app}/mac_setup.sh`, 'open'], { timeoutMs: 25_000 })
+    if (exitCode === 3) {
+      return 'Bloom needs setting up first. Follow the Terminal window that just opened.'
+    }
+    return exitCode === 0 ? '' : "Bloom didn't open. Bloom/app/bloom.log in your home folder says why."
+  } catch {
+    return "Bloom didn't open. Bloom/app/bloom.log in your home folder says why."
+  }
+}
+
 /** Opens Bloom, or brings it back if it is minimised. Resolves to what went wrong, or "" if nothing did. */
 async function openBloom($: EngineInterface): Promise<string> {
   const app = `${$.plugin.root}/app`
+  if (await isMac($)) {
+    return openOnMac($, app)
+  }
   let python = 'pythonw'
   try {
     python = (await $.fs.read(`${app}/python.txt`)).trim() || python

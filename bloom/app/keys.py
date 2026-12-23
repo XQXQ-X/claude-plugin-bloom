@@ -1,25 +1,25 @@
 """The push-to-talk key: which keys it can be, what they are called, and whether it is being held.
 
-Bloom asks Windows "is this key down?" and nothing more, so it can't slow down typing or games and never sees what is
-typed in other apps. The one exception is Shield, which is only there while the key is held, and only looks for Esc.
+Bloom asks the system "is this key down?" and nothing more, so it can't slow down typing or games and never sees what is
+typed in other apps. The one exception is Shield (Windows only), which is only there while the key is held, and only looks for Esc.
 """
-import ctypes
-import threading
-import time
-from ctypes import wintypes as w
-
-import win
+from system import MAC, win
 
 SIDES = {"left shift": 0xA0, "right shift": 0xA1, "left ctrl": 0xA2, "right ctrl": 0xA3,
          "left alt": 0xA4, "right alt": 0xA5}
 MODS = {"ctrl": (0x11, 2), "alt": (0x12, 1), "shift": (0x10, 4)}  # key code, and Windows' flag for shortcuts
+if MAC:
+    SIDES |= {"left cmd": 0x5B, "right cmd": 0x5C}
+    MODS["cmd"] = (0x5D, 8)
 EXTRA = {"pause": 0x13, "scrolllock": 0x91, **{f"f{i}": 0x6F + i for i in range(13, 25)}}
-MAIN = {**{n: v for n, v in win.KEYS.items() if n not in (*MODS, "control", "win", "return", "escape")}, **EXTRA,
+MAIN = {**{n: v for n, v in win.KEYS.items() if n not in (*MODS, "control", "win", "return", "escape", *win.OTHER_NAMES)}, **EXTRA,
         **{chr(c).lower(): c for c in (*range(0x30, 0x3A), *range(0x41, 0x5B))}}
 NAMES = {**{v: n for n, v in MAIN.items()}, **{v: n for n, v in SIDES.items()}}
 ALONE = {"insert", "home", "end", "pageup", "pagedown", *EXTRA, *(f"f{i}" for i in range(1, 25))}
 LABELS = {"pageup": "Page Up", "pagedown": "Page Down", "scrolllock": "Scroll Lock", "printscreen": "Print Screen"}
-MODIFIERS = {0x10, 0x11, 0x12, 0x5B, 0x5C, *SIDES.values()}
+SUGGEST = "Try Right Option, F8 or Control + Option + B." if MAC else "Try Right Ctrl, F8 or Ctrl + Alt + B."
+OFF = {0x2E, 0x08} if MAC else {0x2E}  # turns push to talk off; the key called Delete on a Mac is Backspace
+MODIFIERS = {0x10, 0x11, 0x12, 0x5B, 0x5C, *(code for code, _ in MODS.values()), *SIDES.values()}
 OTHERS = [v for v in range(0x08, 0xFF) if v not in MODIFIERS]
 
 GRACE = 0.12      # a modifier has to be held by itself this long, so that an ordinary shortcut doesn't start it
@@ -29,7 +29,8 @@ SHORTCUT = 0.7    # another key pressed this soon after a modifier means it was 
 
 def label(combo):
     """'right ctrl' -> 'Right Ctrl', 'ctrl+alt+space' -> 'Ctrl + Alt + Space'"""
-    return " + ".join(LABELS.get(p, p.title()) for p in combo.split("+")) if combo else ""
+    text = " + ".join(LABELS.get(p, p.title()) for p in combo.split("+")) if combo else ""
+    return text.replace("Ctrl", "Control").replace("Alt", "Option").replace("Cmd", "Command") if MAC else text
 
 
 def name(codes):
@@ -73,7 +74,7 @@ class Hold:
         if main:
             # Windows then keeps the key from the app in front, so that F5 doesn't also reload a page
             flags = sum(MODS[m][1] for m in combo.split("+")[:-1])
-            if not win.u32.RegisterHotKey(self.hwnd, self.ID, flags | 0x4000, main):
+            if not win.add_hotkey(self.hwnd, self.ID, flags, main):
                 self.use(before)
                 return f"Another app already uses {label(combo)}. Try a different one."
         self.combo, self.mods, self.main = combo, mods, main
@@ -82,7 +83,7 @@ class Hold:
 
     def let_go_of_key(self):
         """Gives the key back to Windows, for when Bloom closes or another one is being chosen."""
-        win.u32.UnregisterHotKey(self.hwnd, self.ID)
+        win.drop_hotkey(self.hwnd, self.ID)
         self.combo, self.mods, self.main, self.state = "", [], None, "up"
 
     @staticmethod
@@ -104,14 +105,14 @@ class Hold:
         parts = combo.split("+")
         if any(p not in MODS for p in parts[:-1]) or \
                 not any(parts[-1] in known for known in (MODS, SIDES, MAIN)):
-            return "I can't use that key. Try Right Ctrl, F8 or Ctrl + Alt + B."
+            return f"I can't use that key. {SUGGEST}"
         if combo == taken:
             return f"{label(combo)} already hides and shows the bar. Try a different one."
         if parts[-1] in MAIN:
             if parts[-1] in ("esc", "capslock"):
-                return f"{label(parts[-1])} already has a job. Try Right Ctrl, F8 or Ctrl + Alt + B."
+                return f"{label(parts[-1])} already has a job. {SUGGEST}"
             if set(parts[:-1]) <= {"shift"} and parts[-1] not in ALONE:
-                return f"You need {label(combo)} for typing. Add Ctrl or Alt to it."
+                return f"You need {label(combo)} for typing. Add {label('ctrl')} or {label('alt')} to it."
         return ""
 
     def _more(self):
@@ -148,57 +149,3 @@ class Hold:
                 self.state = "held"
                 return "press"
         return None
-
-
-class KEYINFO(ctypes.Structure):
-    _fields_ = [("vk", w.DWORD), ("scan", w.DWORD), ("flags", w.DWORD), ("time", w.DWORD), ("extra", ctypes.c_size_t)]
-
-
-HOOK = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, w.WPARAM, w.LPARAM)
-win.u32.SetWindowsHookExW.restype = w.HANDLE
-win.u32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOK, w.HINSTANCE, w.DWORD]
-win.u32.CallNextHookEx.restype = ctypes.c_ssize_t
-win.u32.CallNextHookEx.argtypes = [w.HANDLE, ctypes.c_int, w.WPARAM, w.LPARAM]
-win.u32.UnhookWindowsHookEx.argtypes = [w.HANDLE]
-
-
-class Shield(threading.Thread):
-    """Keeps Esc to Bloom while the push-to-talk key is held. Without it, Esc with Ctrl held opens the Start menu."""
-
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.on = False
-        self.down = False        # Esc is being pressed; Windows itself doesn't know, because it never got it
-        self.ready = threading.Event()
-        self.start()
-        self.ready.wait(2)
-
-    def want(self, on):
-        if on != self.on:
-            self.on = on
-            win.u32.PostThreadMessageW(self.native_id, 0x400, int(on), 0)
-
-    def run(self):
-        msg, hook = w.MSG(), None
-        proc = HOOK(self._key)
-        win.u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # gives this thread somewhere to receive messages
-        self.ready.set()
-        while win.u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x400:
-                if msg.wParam and not hook:
-                    hook = win.u32.SetWindowsHookExW(13, proc, win.k32.GetModuleHandleW(None), 0)
-                elif not msg.wParam and hook:
-                    win.u32.UnhookWindowsHookEx(hook)
-                    hook, self.down = None, False
-
-    def _key(self, code, kind, info):
-        if code == 0 and ctypes.cast(info, ctypes.POINTER(KEYINFO)).contents.vk == 0x1B:
-            if kind not in (0x100, 0x104):
-                if self.down:
-                    self.down = False
-                    return 1
-            # leave it alone if Claude pressed it, or if it was already down: Windows then has to hear it come up
-            elif self.down or time.monotonic() - win.pressed_at > 0.3 and not win.is_down(0x1B):
-                self.down = True
-                return 1
-        return win.u32.CallNextHookEx(None, code, kind, info)

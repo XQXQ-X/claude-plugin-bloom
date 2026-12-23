@@ -1,4 +1,4 @@
-"""Downloads Bloom's speech engine once (about 683 MB) into Bloom's own folder. Run it by hand on a new PC:
+"""Downloads Bloom's speech engine once (about 683 MB) into Bloom's own folder. Run it by hand on a new computer:
 
     python setup_voice.py
 """

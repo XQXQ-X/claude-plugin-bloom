@@ -7,12 +7,11 @@ import queue
 import re
 import threading
 import time
-import tkinter as tk
 import traceback
 
 from PIL import Image
 
-import win  # before any window exists: sets real-pixel mode
+from system import MAC, win  # before any window exists: sets real-pixel mode
 import art
 import brain as brain_mod
 import keys
@@ -20,8 +19,17 @@ import link
 import models
 from art import S, px
 from hands import Hands, serve
-from tray import MENU, OPEN, Tray
 from voice import Voice
+
+if MAC:
+    import mac_tk as tk
+    from mac import MENU, OPEN, Shield, Tray
+    WHERE = "in the menu bar"
+else:
+    import tkinter as tk
+    from shield import Shield
+    from tray import MENU, OPEN, Tray
+    WHERE = "beside the clock"
 
 PLACEHOLDER = "Ask Claude to do something"
 TICK = 0.045  # seconds for each bar of the sound meter
@@ -222,6 +230,7 @@ class Bloom:
         self.load = self.load_at = None  # how far round the loading flower is, and when it started; None while not working
         self.load_drawn = self.load_spot = self.load_back = None  # the one in the bar: its state, place and background
         self.card = None        # (text, buttons)
+        self.need, self.later, self.need_at = None, set(), 0.0  # a permission the system still has to give, and those put off
         self.picking = False    # the model and effort panel is open
         self.shown_card, self.opened = None, 0.0
         self.yielding = False   # clicks go through the bar to what is behind it
@@ -235,7 +244,7 @@ class Bloom:
         self.after = "edit"     # what to do with the words once they are ready: send, edit or drop
         self.send_at = None     # when what was heard will be sent, unless something happens first
         self.hold = keys.Hold(self.bar.hwnd)
-        self.shield = keys.Shield()
+        self.shield = Shield()
         self.holding = False    # the push-to-talk key is down
         self.solo = False       # listening because of that key, so only what is said gets sent, not a draft in the box
         self.wants = False      # the key is down, but the last message is still being written down
@@ -277,9 +286,9 @@ class Bloom:
         self.root.bind_class("Choosing", "<Key>", lambda e: "break" if self.choosing is not None else None)
         self.root.protocol("WM_DELETE_WINDOW", lambda: None if self.choosing is not None else self.quit())
 
-        screen_w = win.u32.GetSystemMetrics(0)
+        screen_w = win.main_width()
         self.bx = (screen_w - px(art.BAR_W + 2 * art.BAR_M)) // 2
-        self.by = px(-4)
+        self.by = px(-4) + win.top()
         self.root.update()
         self.entry_hwnd = int(self.root.wm_frame(), 16)
         win.set_owner(self.entry_hwnd, self.bar.hwnd)
@@ -299,7 +308,7 @@ class Bloom:
         self.menu.add_command(label="Open this conversation's transcript", command=self.open_transcript)
         self.mic_menu, self.mic_choice = tk.Menu(self.menu, tearoff=0), tk.StringVar()
         self.menu.add_cascade(label="Microphone", menu=self.mic_menu)
-        self.menu.add_command(label="Open Bloom's folder", command=lambda: os.startfile(brain_mod.HOME))
+        self.menu.add_command(label="Open Bloom's folder", command=lambda: win.open_path(brain_mod.HOME))
         self.menu.add_command(label="Push-to-talk key", command=self.choose_key)
         self.menu.add_command(label="Minimise", command=self.toggle_bar)
         self.menu.add_separator()
@@ -350,11 +359,11 @@ class Bloom:
 
     def give_focus_back(self):
         """Claude's typing must land in the user's app, never in Bloom's own box."""
-        if win.u32.GetForegroundWindow() == self.entry_hwnd:
+        if win.front() == self.entry_hwnd:
             if self.prev_window:
-                win.u32.SetForegroundWindow(self.prev_window)
+                win.bring_front(self.prev_window)
                 time.sleep(0.12)
-            if win.u32.GetForegroundWindow() == self.entry_hwnd:
+            if win.front() == self.entry_hwnd:
                 raise RuntimeError("No app has the keyboard focus. Click where the text should go first.")
 
     # -- the text box
@@ -451,7 +460,8 @@ class Bloom:
         elif kind == "done":
             self.words_ready(value)
         elif kind == "error":
-            self.mic_failed("I couldn't use the microphone. Check that it's plugged in and allowed in Windows settings.")
+            self.mic_failed("I couldn't use the microphone. Check that it's plugged in and allowed in "
+                            + ("System Settings." if MAC else "Windows settings."))
             with open(brain_mod.APP / "bloom.log", "a", encoding="utf-8") as f:
                 f.write(f"microphone: {value}\n")
 
@@ -557,7 +567,7 @@ class Bloom:
         down -= self.stuck
         if not self.picking or not self.bar_shown or 0x1B in down:
             self.set_key(self.settings["talk_key"])
-        elif down == {0x2E}:
+        elif len(down) == 1 and down <= keys.OFF:
             self.set_key("")
         elif down >= self.choosing:
             self.choosing = down
@@ -566,7 +576,7 @@ class Bloom:
             if combo:
                 self.set_key(combo)
             else:
-                self.problem = "I can't use that key. Try Right Ctrl, F8 or Ctrl + Alt + B."
+                self.problem = f"I can't use that key. {keys.SUGGEST}"
                 self.choosing, self.stuck = set(), keys.pressed()
 
     def set_key(self, combo):
@@ -596,21 +606,21 @@ class Bloom:
 
     def open_transcript(self):
         if self.brain.chat and self.brain.chat.exists():
-            os.startfile(self.brain.chat)
+            win.open_path(self.brain.chat)
         else:
-            os.startfile(brain_mod.CHATS)
+            win.open_path(brain_mod.CHATS)
 
     def place_entry(self):
         x, y, wd, h = art.ENTRY
         self.root.geometry(f"{px(wd)}x{px(h)}+{self.bx + px(art.BAR_M + x)}+{self.by + px(art.BAR_M + y)}")
 
     def _hotkey(self, combo):
-        mods = {"alt": 1, "ctrl": 2, "shift": 4, "win": 8}
+        mods = {"alt": 1, "ctrl": 2, "shift": 4, "win": 8, "cmd": 8}
         parts = combo.lower().split("+")
         flags = sum(mods.get(p, 0) for p in parts)
         key = parts[-1]
         vk = win.KEYS.get(key) or (ord(key.upper()) if len(key) == 1 else 0)
-        return bool(vk and win.u32.RegisterHotKey(self.bar.hwnd, 1, flags | 0x4000, vk))
+        return bool(vk and win.add_hotkey(self.bar.hwnd, 1, flags, vk))
 
     # -- what the user does
     def send(self):
@@ -622,9 +632,9 @@ class Bloom:
             self.focus()
             return
         self.picking = False
-        if win.u32.GetForegroundWindow() == self.entry_hwnd and self.prev_window:
+        if win.front() == self.entry_hwnd and self.prev_window:
             self.write("")
-            win.u32.SetForegroundWindow(self.prev_window)
+            win.bring_front(self.prev_window)
         else:
             self.hint(PLACEHOLDER)
         self.submit(text)
@@ -684,18 +694,18 @@ class Bloom:
         if not self.solo:
             self.stop_listening("drop")
         self.picking = False
-        if self.prev_window and win.u32.GetForegroundWindow() == self.entry_hwnd:
-            win.u32.SetForegroundWindow(self.prev_window)  # or Windows may give the keyboard to something hidden
+        if self.prev_window and win.front() == self.entry_hwnd:
+            win.bring_front(self.prev_window)  # or Windows may give the keyboard to something hidden
         self.root.withdraw()
         self.bar.hide()
         if not self.told and self.tray.shown:
             self.told = True
-            self.say("I'm beside the clock if you need me." + (
+            self.say(f"I'm {WHERE} if you need me." + (
                 f" Hold {keys.label(self.hold.combo)} to talk." if self.hold.combo else ""))
 
     def tray_menu(self):
         self.fill_menus()
-        win.u32.SetForegroundWindow(self.bar.hwnd)  # or the menu wouldn't close when they click somewhere else
+        win.bring_front(self.bar.hwnd)  # or the menu wouldn't close when they click somewhere else
         self.menu.tk_popup(*win.cursor_pos())
 
     def fill_menus(self):
@@ -728,11 +738,23 @@ class Bloom:
             self.post("signed_in", ok)
         threading.Thread(target=look, daemon=True).start()
 
+    def follow_permissions(self, now):
+        """Asks for one missing permission at a time, and takes the card away as soon as it is there."""
+        if now < self.need_at or not self.signed_in or self.answer:
+            return
+        self.need_at = now + 2
+        need = next((n for n in win.missing() if n["name"] not in self.later), None)
+        if need:
+            self.need, self.card = need, (need["text"], need["buttons"])
+        elif self.need:
+            self.need = self.card = None
+
     def start_sign_in(self):
         if self.signing_in:
             return
         self.signing_in = True
-        self.card = ("Finish signing in using the window that just opened.", ())
+        self.card = ("Finish signing in using the page that just opened." if MAC else
+                     "Finish signing in using the window that just opened.", ())
 
         def wait():
             with contextlib.suppress(OSError):
@@ -836,16 +858,24 @@ class Bloom:
                 self.mic_menu.tk_popup(*win.cursor_pos())
             elif hit == "Sign in":
                 self.start_sign_in()
+            elif hit == "Open Settings" and self.need:
+                win.ask_for(self.need)
+            elif hit == "Reopen Bloom" and self.need:
+                win.reopen()
+                self.quit()
+            elif hit == "Not now" and self.need:
+                self.later.add(self.need["name"])
+                self.need = self.card = None
             elif hit in ("Allow", "Don't allow") and self.answer:
                 self.answer.yes = hit == "Allow"
                 self.answer.done.set()
             elif hit == "flower":
                 px_, py_ = win.cursor_pos()
                 self.drag = (px_ - self.bx, py_ - self.by)
-                win.u32.SetCapture(self.bar.hwnd)
+                win.follow_drag(self.bar.hwnd, True)
         elif msg == 0x202 and self.drag:
             self.drag = None
-            win.u32.ReleaseCapture()
+            win.follow_drag(self.bar.hwnd, False)
         elif msg == 0x200 and self.drag:
             cx, cy = win.cursor_pos()
             self.bx, self.by = cx - self.drag[0], cy - self.drag[1]
@@ -993,7 +1023,7 @@ class Bloom:
             self.voice.close()  # it's stuck; "closed" follows, and with it a fresh one
             self.mic_at = now
 
-        front = win.u32.GetForegroundWindow()
+        front = win.front()
         if front and front != self.prev_window and front not in self.hwnds and not win.is_taskbar(front):
             self.prev_window = front
 
@@ -1008,6 +1038,7 @@ class Bloom:
         self.esc_down = esc
 
         self.follow_work(now)
+        self.follow_permissions(now)
         if self.bar_shown:
             mx, my = win.cursor_pos()
             mx, my = mx - self.bx, my - self.by
@@ -1037,10 +1068,8 @@ class Bloom:
 
 
 if __name__ == "__main__":
-    win.k32.CreateMutexW(None, False, "BloomForClaude")
-    if win.ctypes.get_last_error() == 183:
+    if not win.only_one():
         # bring back the one that is running
-        win.u32.AllowSetForegroundWindow(-1)
         for _ in range(20):
             with contextlib.suppress(RuntimeError, OSError, ValueError):
                 link.call("show")

@@ -25,7 +25,8 @@ TOOLS = [
          ("x", "y", "caption")),
     tool("type", "Type text where the keyboard focus is. A newline presses Enter.",
          {"text": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("text", "caption")),
-    tool("press", "Press a key or a shortcut, such as enter, ctrl+s or alt+tab.",
+    tool("press", "Press a key or a shortcut, such as enter, " +
+         ("cmd+s or cmd+tab." if sys.platform == "darwin" else "ctrl+s or alt+tab."),
          {"keys": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("keys", "caption")),
     tool("scroll", "Scroll at a point. Positive amounts go down, negative go up.",
          {"x": X, "y": Y, "amount": {"type": "integer", "description": "Wheel notches"},

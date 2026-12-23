@@ -1,9 +1,12 @@
 """Thin Win32 layer: see-through windows, mouse and keyboard input."""
 import ctypes
+import os
 import time
 from ctypes import wintypes as w
 
+import mss
 import numpy as np
+from PIL import Image
 
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 g32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -220,6 +223,83 @@ def next_frame():
     dwm.DwmFlush()
 
 
+def scale():
+    return u32.GetDpiForSystem() / 96
+
+
+def main_width():
+    return u32.GetSystemMetrics(0)
+
+
+def top():
+    """How much of the top of the screen belongs to the system."""
+    return 0
+
+
+def front():
+    """What has the keyboard now."""
+    return u32.GetForegroundWindow()
+
+
+def bring_front(hwnd):
+    u32.SetForegroundWindow(hwnd)
+
+
+def follow_drag(hwnd, on):
+    """Keeps sending the mouse to this window while something is dragged, also outside it."""
+    u32.SetCapture(hwnd) if on else u32.ReleaseCapture()
+
+
+def add_hotkey(hwnd, number, flags, vk):
+    """flags: 1 Alt, 2 Ctrl, 4 Shift, 8 Windows. False if another app has it."""
+    return bool(u32.RegisterHotKey(hwnd, number, flags | 0x4000, vk))
+
+
+def drop_hotkey(hwnd, number):
+    u32.UnregisterHotKey(hwnd, number)
+
+
+def open_path(path):
+    os.startfile(path)
+
+
+def only_one():
+    """False if Bloom is already running; that one may then come to the front."""
+    k32.CreateMutexW(None, False, "BloomForClaude")
+    if ctypes.get_last_error() == 183:
+        u32.AllowSetForegroundWindow(-1)
+        return False
+    return True
+
+
+def missing():
+    """Permissions that Bloom still needs. Windows has none to ask for."""
+    return []
+
+
+def blocked(_):
+    return ""
+
+
+# ---------------------------------------------------------------- screens
+
+def screens():
+    with mss.MSS() as m:
+        return m.monitors[1:]
+
+
+def picture_of(screen):
+    with mss.MSS() as m:
+        shot = m.grab(screen)
+    return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+
+def glance_at(screen):
+    """A sprinkling of the screen's pixels."""
+    with mss.MSS() as m:
+        return np.frombuffer(m.grab(screen).bgra, np.uint8)[::101].astype(np.int16)
+
+
 # ---------------------------------------------------------------- input
 
 pressed_at = 0.0  # when Claude last pressed a key
@@ -235,6 +315,12 @@ def cursor_pos():
     return p.x, p.y
 
 
+def place(x, y):
+    """Moves the pointer. Returns where it is now."""
+    u32.SetCursorPos(int(x), int(y))
+    return cursor_pos()
+
+
 def _send(*inputs):
     arr = (INPUT * len(inputs))(*inputs)
     if u32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)) != len(inputs):
@@ -245,6 +331,15 @@ def mouse(flags, data=0):
     _send(INPUT(0, _INP(mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0))))
 
 
+def hold_button(down):
+    mouse(0x2 if down else 0x4)
+
+
+def wheel(down):
+    """One notch."""
+    mouse(0x800, -120 if down else 120)
+
+
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 
 KEYS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "enter": 0x0D,
@@ -252,6 +347,7 @@ KEYS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, 
         "delete": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
         "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "printscreen": 0x2C, "capslock": 0x14,
         **{f"f{i}": 0x6F + i for i in range(1, 13)}}
+OTHER_NAMES = ()  # more names in KEYS for a key that has one already
 EXTENDED = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x2C}
 
 
