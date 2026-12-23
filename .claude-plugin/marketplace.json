@@ -1,0 +1,14 @@
+{
+  "name": "bloom-on-this-pc",
+  "description": "Bloom, packaged for Claude on this PC.",
+  "owner": {
+    "name": "Bloom"
+  },
+  "plugins": [
+    {
+      "name": "bloom",
+      "source": "./bloom",
+      "description": "Opens Bloom from Claude, or brings it back."
+    }
+  ]
+}
