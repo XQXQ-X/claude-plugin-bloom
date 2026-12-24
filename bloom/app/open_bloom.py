@@ -10,9 +10,9 @@ import link
 ALONE = 0x01000000 | 0x00000008   # not tied to the program that started it, and without a console
 
 
-def show():
+def ask(what):
     try:
-        return link.call("show")["ok"]
+        return link.call(what)["ok"]
     except (RuntimeError, OSError, ValueError):
         return False
 
@@ -35,14 +35,14 @@ def start_on_mac(bloom):
 
 
 def main():
-    if show():
+    if ask("show"):
         return 0
     bloom = str(Path(__file__).resolve().with_name("bloom.py"))
     start_on_mac(bloom) if sys.platform == "darwin" else start_on_windows(bloom)
     end = time.monotonic() + 20
     while time.monotonic() < end:
         time.sleep(0.3)
-        if show():
+        if ask("hello"):  # it opens as it was left: the bar, or minimised
             return 0
     return 1
 

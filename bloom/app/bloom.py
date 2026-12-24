@@ -16,6 +16,7 @@ import art
 import brain as brain_mod
 import keys
 import link
+import marks
 import models
 from art import S, px
 from hands import Hands, serve
@@ -24,18 +25,22 @@ from voice import Voice
 if MAC:
     import mac_tk as tk
     from mac import MENU, OPEN, Shield, Tray
-    WHERE = "in the menu bar"
 else:
     import tkinter as tk
     from shield import Shield
     from tray import MENU, OPEN, Tray
-    WHERE = "beside the clock"
 
 PLACEHOLDER = "Ask Claude to do something"
 TICK = 0.045  # seconds for each bar of the sound meter
 TAP = 0.3     # letting go of the push-to-talk key sooner than this was only a tap
 TAIL = 0.2    # people let go a moment before their last word ends
+USAGE = 60, 300  # seconds between looks at how much usage is left: while Claude works, and otherwise
 TURN = 1.0    # seconds for the loading flower to go round once
+SHRINK = 0.34 # seconds between the bar and the small flower
+HOLD = 0.45   # what Bloom is doing stays readable at least this long
+DOING = {"screenshot": "Looking", "click": "Clicking", "type": "Typing", "press": "Pressing keys", "scroll": "Scrolling",
+         "drag": "Dragging", "point": "Showing you", "guide": "Showing you", "open_url": "Opening a page",
+         "confirm": "Waiting for you"}
 
 
 def hexcolor(c):
@@ -61,6 +66,7 @@ class Cursor:
         self.before = None
         self.ripple_at = None
         self.last = None
+        self.typing = None                   # the step of the typing icon while Bloom types
 
     def go(self, x, y, start, arrived, speed):
         if self.pos is None or self.alpha < 0.05:
@@ -131,7 +137,7 @@ class Cursor:
         fx, fy = round((x % 1) * 4) / 4, round((y % 1) * 4) / 4
         reach = min(0.16, fast * 0.12)
         stretch = tuple(round(v / (2600 * S) / fast * reach, 2) for v in self.speed) if fast > 0.05 else (0.0, 0.0)
-        key = (round(self.lean * 2) / 2, load, round(press, 2), ripple, stretch, (fx, fy))
+        key = (round(self.lean * 2) / 2, load, round(press, 2), ripple, stretch, (fx, fy), self.typing)
         if key != self.last:
             self.last = key
             self.layer.picture(art.cursor(*key))
@@ -219,11 +225,18 @@ class Bloom:
         self.brain = brain_mod.Brain(self.settings, lambda kind, value: self.post("brain", (kind, value)))
         self.cursor, self.captions = Cursor(), Captions()
         self.bar = win.Layer(art.WINDOW)
-        self.bar_shown = True
-        self.note = win.Layer(art.NOTE)  # shows that Bloom is listening while the bar is minimised
+        self.bar_shown = not self.settings["minimised"]  # or only the small flower
+        self.morph = 0.0 if self.bar_shown else 1.0      # 0 is the bar, 1 the small flower, and in between it is changing
+        self.inside = None      # what was on the bar, for while it changes
+        self.slide = None       # from where to where it moves while it opens, to stay on the screen
+        self.wide = float(px(art.SPOT))  # the pill under the small flower grows and shrinks
+        self.status, self.status_at = "", 0.0
+        self.ring = None        # percent used as the ring shows it, on its way to the real figure
+        self.marks = marks.Marks()
         self.tuck = False       # minimise again once a question has been answered
-        self.told = False       # has said where it goes when it is minimised
         self.hover = None
+        self.press = "", 0.0    # the button that was pressed last, and when
+        self.grabbed = None     # where the small flower was pressed; it opens unless it is dragged
         self.areas = {}
         self.bar_key = None
         self.sending = 0        # requests on their way to Claude
@@ -253,12 +266,14 @@ class Bloom:
         self.problem = ""       # why the last one couldn't be used
         self.meter = collections.deque([0.0] * art.WAVE_BARS, art.WAVE_BARS)
         self.level = self.peak = self.tick_at = 0.0
+        self.usage, self.usage_got = [], 0.0  # what is left of the plan, and when Claude Code said so
+        self.usage_asked, self.asking_usage, self.usage_due = 0.0, False, True
         self.answer = None
         self.signed_in = None
         self.signing_in = False
         self.queued = None
         self.drag = None
-        self.prev_window = None
+        self.prev_window = self.last_front = None
         self.esc_down, self.esc_at = False, 0.0
         self.last_frame = time.monotonic()
 
@@ -292,9 +307,12 @@ class Bloom:
         self.root.update()
         self.entry_hwnd = int(self.root.wm_frame(), 16)
         win.set_owner(self.entry_hwnd, self.bar.hwnd)
-        self.hwnds = [self.bar.hwnd, self.cursor.layer.hwnd, self.captions.layer.hwnd, self.entry_hwnd,
-                      self.note.hwnd]
-        self.draw_bar()
+        self.own = [self.bar.hwnd, self.cursor.layer.hwnd, self.captions.layer.hwnd, self.entry_hwnd]
+        self.hwnds = self.own   # with the marks on the screen
+        if self.bar_shown:
+            self.draw_bar()
+        else:
+            self.root.withdraw()
         self.place_entry()
 
         self.hotkey_ok = self._hotkey(self.settings["hotkey"])
@@ -417,7 +435,10 @@ class Bloom:
 
     def stop_listening(self, then="edit"):
         """then: "send" the words, leave them in the box to "edit", or "drop" them."""
-        if self.mic in ("starting", "on"):
+        if then == "drop" and self.mic == "finishing":
+            self.after = "drop"
+            self.voice.tell("cancel")
+        elif self.mic in ("starting", "on"):
             self.mic, self.mic_at = "finishing", time.monotonic()
             self.after, self.send_at = then, None
             self.voice.tell("cancel" if then == "drop" else "stop")
@@ -486,7 +507,7 @@ class Bloom:
         if text:
             self.write(text)
             if self.after == "edit":
-                self.focus()
+                self.focus() if self.bar_shown else self.show_bar()
         else:
             self.hint(PLACEHOLDER)
         if self.again:
@@ -644,6 +665,7 @@ class Bloom:
             self.queued = (text, spoken)
             self.check_sign_in()
             return
+        self.marks.fade_away()
         self.captions.set("On it.")
         self.ensure_cursor()
         self.sending += 1
@@ -651,14 +673,25 @@ class Bloom:
 
     def _send(self, text, spoken):
         try:
-            self.brain.send(text, spoken)
+            epoch = self.hands.epoch
+            self.brain.send(text, spoken, lambda: epoch == self.hands.epoch)
         except OSError as e:
             self.brain.busy = False
             self.post("brain", ("error", f"Claude couldn't start: {e}"))
         finally:
             self.post("sent")
 
+    def stop_all(self):
+        """The stop button on the pill: whatever is going on, it ends."""
+        self.marks.fade_away()
+        self.let_go, self.wants, self.again = None, False, False
+        if self.mic != "off":
+            self.stop_listening("drop")
+        if self.working():
+            self.stop()
+
     def stop(self):
+        self.marks.fade_away()
         self.hands.epoch += 1
         self.cursor.halt()
         self.brain.stop()
@@ -677,31 +710,48 @@ class Bloom:
     def toggle_bar(self):
         self.minimise() if self.bar_shown else self.show_bar()
 
-    def show_bar(self):
+    def show_bar(self, remember=True):
         self.tuck = False
         if not self.bar_shown:
             self.bar_shown = True
-            self.note.hide()
-            self.bar_key = None
-            self.draw_bar()
+            self.bar_key = self.hover = None
+            self.inside = self.face()
+            self.slide = self.bx, self.on_screen()
+            self.root.attributes("-alpha", 0.0)     # until the bar is there
             self.root.deiconify()
             self.root.attributes("-topmost", True)
+        if remember:
+            self.brain.choose("minimised", False)
         self.focus()
 
-    def minimise(self):
-        """Out of the way, but still running: the push-to-talk key and the icon beside the clock keep working."""
-        self.bar_shown = False
-        if not self.solo:
-            self.stop_listening("drop")
+    def minimise(self, remember=True):
+        """Shrinks to a small flower, which shows what Bloom is doing. Everything keeps working."""
+        if self.bar_shown:
+            self.bar_shown = False
+            self.inside = self.face()
+            self.hover = self.slide = None
+            self.wide = float(px(art.SPOT))
+            if self.mic != "off" and not self.solo and not self.settings["send_after"]:
+                self.stop_listening("drop")  # it would wait for a button that is no longer there
         self.picking = False
+        if remember:
+            self.brain.choose("minimised", True)
         if self.prev_window and win.front() == self.entry_hwnd:
             win.bring_front(self.prev_window)  # or Windows may give the keyboard to something hidden
         self.root.withdraw()
-        self.bar.hide()
-        if not self.told and self.tray.shown:
-            self.told = True
-            self.say(f"I'm {WHERE} if you need me." + (
-                f" Hold {keys.label(self.hold.combo)} to talk." if self.hold.combo else ""))
+
+    def face(self):
+        """The bar's contents as they are now, for while it shrinks or grows."""
+        return art.content(art.bar(self.action(), None, self.label(), "", None, 0, None, None, False, None, self.used())[0])
+
+    def on_screen(self):
+        """Where the bar has to be so that all of it is on the screen. The small flower may have been dragged to an edge."""
+        mid = self.bx + art.WINDOW[0] // 2, self.by + px(art.BLOB_Y)
+        m, wide = px(art.BAR_M), px(art.BAR_W)
+        for left, top, right, bottom in self.all_screens():
+            if left <= mid[0] < right and top <= mid[1] < bottom:
+                return max(left - m, min(self.bx, right - wide - m))
+        return self.bx
 
     def tray_menu(self):
         self.fill_menus()
@@ -749,6 +799,50 @@ class Bloom:
         elif self.need:
             self.need = self.card = None
 
+    # -- the usage meter
+    def follow_usage(self, now):
+        """Keeps the ring up to date: after every reply, and every few minutes for what other Claude apps use."""
+        if self.asking_usage or not self.signed_in:
+            return
+        since = now - self.usage_asked
+        if since < USAGE[0 if self.working() else 1] and not (self.usage_due and since > 5) and self.usage_asked:
+            return
+        self.asking_usage, self.usage_due, self.usage_asked = True, False, now
+        threading.Thread(target=lambda: self.post("usage", self.brain.usage_left()), daemon=True).start()
+
+    def usage_tightest(self):
+        """The limit that will be reached first. Limits for one kind of model only count while that kind is chosen."""
+        family = models.split(self.settings["model"])[0]
+        mine = [u for u in self.usage if "(" not in u[0] or family in u[0].lower()]
+        return min(mine, key=lambda u: u[1], default=None)
+
+    def usage_lines(self):
+        """The exact figures, one line for each limit."""
+        if not self.usage:
+            return ("Checking your usage" if self.asking_usage else "I can't see your usage right now",)
+        return tuple(f"This {what}: {100 - left}% used, {left}% left" + (f", resets {when}" if when else "")
+                     for what, left, when in self.usage[:2])
+
+    def used(self):
+        """What the ring shows now, in steps of half a percent."""
+        return None if self.ring is None else round(self.ring * 2) / 2
+
+    def follow_ring(self, dt):
+        """Moves the ring smoothly to the real figure. Returns whether it is still moving."""
+        limit = self.usage_tightest()
+        if not limit:
+            self.ring = None
+            return False
+        goal = 100 - limit[1]
+        if self.ring is None:
+            self.ring = 0.0
+        far = goal - self.ring
+        if abs(far) < 0.25 or not win.animations():
+            self.ring = float(goal)
+            return False
+        self.ring += far * min(1, dt * 5)
+        return True
+
     def start_sign_in(self):
         if self.signing_in:
             return
@@ -779,27 +873,35 @@ class Bloom:
             self.heard(*v)
         elif kind == "submit":
             self.submit(v)
+        elif kind == "usage":
+            self.asking_usage, now = False, time.monotonic()
+            if v:
+                self.usage, self.usage_got = v, now
+            elif now - self.usage_got > 900:
+                self.usage = []  # too old to go by
         elif kind == "sent":
             self.sending -= 1
         elif kind == "ask":
             self.answer = v
             self.card = (v.question, ("Don't allow", "Allow"))
             if not self.bar_shown:
-                self.show_bar()
+                self.show_bar(remember=False)
                 self.tuck = True
         elif kind == "ask_done" and self.answer is v:
             self.answer = self.card = None
             if not self.signed_in:
                 self.check_sign_in()
             elif self.tuck and self.bar_shown and self.mic == "off" and not self.typed():
-                self.minimise()
+                self.minimise(remember=False)
             self.tuck = False
+        elif kind == "marks":
+            self.marks.show(*v) if v else self.marks.fade_away()
         elif kind == "window":
             {"show": self.show_bar, "minimise": self.minimise, "quit": self.quit}[v]()
         elif kind == "signed_in":
             self.signed_in = v
             if not v and self.queued and not self.bar_shown:
-                self.show_bar()  # they are waiting for an answer, and this needs them
+                self.show_bar(remember=False)  # they are waiting for an answer, and this needs them
             if v:
                 self.card = None
                 if self.queued:
@@ -826,10 +928,15 @@ class Bloom:
                     self.check_sign_in()
             elif event == "done":
                 self.captions.live = False
+                self.usage_due = True
 
     def mouse(self, msg, x, y):
         hit = next((n for n, (a, b, c, d) in self.areas.items() if a <= x < c and b <= y < d), None)
         if msg == 0x201:
+            self.press = hit, time.monotonic()
+        if not self.bar_shown:
+            self.mini_mouse(msg, hit)
+        elif msg == 0x201:
             if hit == "send":
                 self.stop() if self.action() == "stop" else self.send()
             elif hit == "mic":
@@ -841,6 +948,8 @@ class Bloom:
                 self.picking = not self.picking
             elif hit == "minimise":
                 self.minimise()
+            elif hit == "usage":
+                self.usage_due = True
             elif hit == "talk" and self.choosing is None:
                 self.choose_key()
             elif hit and hit.startswith(("model:", "effort:")) and self.picking:
@@ -870,21 +979,50 @@ class Bloom:
                 self.answer.yes = hit == "Allow"
                 self.answer.done.set()
             elif hit == "flower":
-                px_, py_ = win.cursor_pos()
-                self.drag = (px_ - self.bx, py_ - self.by)
-                win.follow_drag(self.bar.hwnd, True)
+                self.start_drag()
         elif msg == 0x202 and self.drag:
-            self.drag = None
-            win.follow_drag(self.bar.hwnd, False)
+            self.end_drag()
         elif msg == 0x200 and self.drag:
-            cx, cy = win.cursor_pos()
-            self.bx, self.by = cx - self.drag[0], cy - self.drag[1]
-            self.bar.move(self.bx, self.by)
-            self.place_entry()
+            self.follow_drag()
         elif msg == 0x205:
             self.focus()
             self.fill_menus()
             self.menu.tk_popup(*win.cursor_pos())
+
+    def start_drag(self):
+        x, y = win.cursor_pos()
+        self.drag = (x - self.bx, y - self.by)
+        win.follow_drag(self.bar.hwnd, True)
+
+    def end_drag(self):
+        self.drag = None
+        win.follow_drag(self.bar.hwnd, False)
+
+    def follow_drag(self):
+        x, y = win.cursor_pos()
+        self.bx, self.by = x - self.drag[0], y - self.drag[1]
+        self.bar.move(self.bx, self.by)
+        self.place_entry()
+
+    def mini_mouse(self, msg, hit):
+        """The small flower and its pill: one click opens Bloom, dragging moves it, and the stop button stops everything."""
+        if msg == 0x201 and hit == "stop":
+            self.stop_all()
+        elif msg == 0x201 and hit:
+            self.grabbed = win.cursor_pos()
+            self.start_drag()
+        elif msg == 0x200 and self.drag:
+            if self.grabbed and math.dist(win.cursor_pos(), self.grabbed) > px(5):
+                self.grabbed = None
+            if not self.grabbed:
+                self.follow_drag()
+        elif msg == 0x202 and self.drag:
+            self.end_drag()
+            if self.grabbed:
+                self.grabbed = None
+                self.show_bar()
+        elif msg == 0x205:
+            self.tray_menu()
 
     def working(self):
         """From the moment a request is sent until Claude finishes, fails or is stopped."""
@@ -906,22 +1044,37 @@ class Bloom:
 
     # -- drawing
     def chip(self):
+        if self.hover == "usage":
+            return "  \u00b7  ".join(self.usage_lines())
         n = self.brain.tokens
         used = f"{n / 1000:.1f}k tokens used" if n else ""
         if self.load is not None:
             return "Working  ·  press Esc twice to stop" + (f"  ·  {used}" if used else "")
+        limit = self.usage_tightest()
+        if limit and 100 - limit[1] >= art.LOW:
+            return f"Only {limit[1]}% of this {limit[0]} left" + (f", resets {limit[2]}" if limit[2] else "")
         if used:
             return used
         tips = [f"Hold {keys.label(self.hold.combo)} to talk"] if self.hold.combo else []
         if getattr(self, "hotkey_ok", False):
-            tips.append(f"{keys.label(self.settings['hotkey'])} hides or shows this bar")
+            tips.append(f"{keys.label(self.settings['hotkey'])} minimises Bloom")
         return "  ·  ".join(tips)
 
+    def label(self):
+        """What the model button says."""
+        model = self.settings["model"]
+        effort = models.effort(model, self.settings["effort"])
+        return models.name(model) + (f" \u00b7 {dict(models.EFFORTS).get(effort, effort)}" if effort else "")
+
+    def pressed(self):
+        """The button to draw as held down. A quick click is shown a little longer than it lasts."""
+        name, at = self.press
+        return name if name and name == self.hover and (time.monotonic() - at < 0.14 or win.is_down(1)) else None
+
     def draw_bar(self, dt=1.0):
-        ready, now = hasattr(self, "hands"), time.monotonic()
+        ready, now, label = hasattr(self, "hands"), time.monotonic(), self.label()
         model, effort = self.settings["model"], self.settings["effort"]
         effort = models.effort(model, effort)
-        label = models.name(model) + (f" \u00b7 {dict(models.EFFORTS).get(effort, effort)}" if effort else "")
         card = ("message", *self.card) if self.card else self.speech_card() if self.mic != "off" else \
             ("picker", model, effort, keys.label(self.hold.combo), self.choosing is not None, self.problem) \
             if self.picking else None
@@ -936,7 +1089,8 @@ class Bloom:
         left = max(0.0, min(1.0, (self.send_at - now) / self.settings["send_after"])) if self.send_at else None
         eased = 1 - (1 - self.opened) ** 3
         key = (self.action() if ready else "send", self.hover, label, self.chip() if ready else "",
-               self.shown_card, round(eased, 2), sound, left, self.load is not None)
+               self.shown_card, round(eased, 2), sound, left, self.load is not None,
+               "picker" if self.picking else self.pressed(), self.used())
         self.bar.move(self.bx, self.by)
         img = None
         if key != self.bar_key:
@@ -954,18 +1108,73 @@ class Bloom:
             self.bar.picture(img)
         self.bar.fade(1)
 
-    def draw_note(self, now, dt):
-        """While the bar is minimised, this shows that the microphone is on and what it heard."""
-        if self.mic == "off":
-            self.note.fade(self.note.alpha / 255 - dt / 0.15)
-            if not self.note.alpha:
-                self.note.hide()
+    def doing(self):
+        """What Bloom is really doing now, in a word or two. "" while it only waits for something to do."""
+        if self.mic == "starting":
+            return "One moment"
+        if self.mic == "on":
+            return "No sound" if self.deaf else "Sending" if self.send_at else "Listening"
+        if self.mic == "finishing":
+            return "Stopping" if self.after == "drop" else "Writing it down"
+        if self.hands.now and self.hands.doing == self.hands.epoch:
+            return DOING.get(self.hands.now, "Working")
+        if self.working():
+            return "Answering" if self.captions.live else "Thinking"
+        if self.marks.items:
+            return "Showing you"
+        return "Needs you" if self.card else ""
+
+    def follow_status(self, now):
+        """Quick steps would flicker past, so each one stays for a moment. Starting and stopping show at once."""
+        is_now = self.doing()
+        if is_now != self.status and (not is_now or not self.status or self.mic != "off" or now - self.status_at > HOLD):
+            self.status, self.status_at = is_now, now
+
+    def draw_mini(self, now, dt):
+        """Returns whether the pill is changing size."""
+        ending = self.mic == "finishing" and self.after == "drop"
+        stop = self.working() or bool(self.marks.items) or self.mic != "off" and not ending
+        label = self.status or ("Ready" if self.hover else "")
+        loud = 0.0
+        if self.mic != "off":
+            loud = round(0.15 + 0.85 * self.sound(now, dt)[2], 2) if self.mic == "on" else 0.15
+        note = self.usage_lines() if self.hover == "usage" else (self.said,) if self.mic != "off" and self.said else ()
+        goal = art.mini_width(label, stop)
+        self.wide += (goal - self.wide) * min(1, dt * 16)
+        if abs(goal - self.wide) < 1 or not win.animations():
+            self.wide = float(goal)
+        key = ("mini", label, stop, self.hover, self.pressed(), self.used(), round(self.wide), self.load, loud, note)
+        self.bar.move(self.bx, self.by)
+        if key != self.bar_key:
+            self.bar_key = key
+            img, areas, self.bottom = art.mini(*key[1:])
+            x = (art.WINDOW[0] - img.width) // 2
+            self.areas = {n: (a + x, b, c + x, d) for n, (a, b, c, d) in areas.items()}
+            self.bar.picture(img, x, 0)
+        self.bar.fade(1)
+        return self.wide != goal
+
+    def draw_change(self, dt):
+        """The bar shrinks to the small flower, or grows back out of it."""
+        goal = 0.0 if self.bar_shown else 1.0
+        self.morph += max(-dt / SHRINK, min(dt / SHRINK, goal - self.morph)) if win.animations() else goal - self.morph
+        t = self.morph
+        eased = 4 * t ** 3 if t < 0.5 else 1 - (2 - 2 * t) ** 3 / 2
+        if self.slide:
+            a, b = self.slide
+            self.bx = round(b + (a - b) * eased)
+        self.areas, self.bar_key, self.load_spot = {}, None, None
+        self.bar.move(self.bx, self.by)
+        if t != goal:
+            self.bar.picture(art.morph(eased, self.inside, self.used()))
+            self.bar.fade(1)
             return
-        levels, shift, _ = self.sound(now, dt)
-        status = {"starting": "One moment", "on": "No sound" if self.deaf else "Listening"}.get(self.mic, "Writing it down")
-        self.note.picture(art.note(status, self.said, levels, shift))
-        self.note.move(self.bx + (art.WINDOW[0] - art.NOTE[0]) // 2, self.by)
-        self.note.fade(min(1, self.note.alpha / 255 + dt / 0.1))
+        self.slide = self.inside = None
+        if self.bar_shown:
+            self.place_entry()
+            self.draw_bar()
+            if self.mic == "off":
+                self.root.attributes("-alpha", 0.999)
 
     def sound(self, now, dt):
         """What the sound meter shows: its bars, how far they have moved towards the next one, and how loud it is now."""
@@ -1026,10 +1235,14 @@ class Bloom:
         front = win.front()
         if front and front != self.prev_window and front not in self.hwnds and not win.is_taskbar(front):
             self.prev_window = front
+        if front != self.last_front:
+            self.last_front = front
+            win.back_on_top([self.bar.hwnd, *self.marks.windows(), self.captions.layer.hwnd, self.cursor.layer.hwnd])
 
         self.shield.want(self.holding or self.shield.down)
         esc = win.is_down(0x1B) or self.shield.down
         if esc and not self.esc_down and now - self.hands.sent_esc > 0.5 and self.choosing is None:
+            self.marks.fade_away()
             if self.mic in ("starting", "on"):
                 self.stop_listening("drop")
             elif now - self.esc_at < 1 and self.working():
@@ -1039,32 +1252,50 @@ class Bloom:
 
         self.follow_work(now)
         self.follow_permissions(now)
-        if self.bar_shown:
-            mx, my = win.cursor_pos()
-            mx, my = mx - self.bx, my - self.by
-            over = [n for n, (a, b, c, d) in self.areas.items() if a <= mx < c and b <= my < d]
-            self.hover = next((n for n in over if n not in ("flower", "bar", "card")), None)
-            if not self.yielding:
-                self.bar.let_clicks_through(not over and not self.drag)
+        self.follow_usage(now)
+        moving = self.follow_ring(dt)
+        self.follow_status(now)
+        if self.morph != (0.0 if self.bar_shown else 1.0):
+            self.draw_change(dt)
+            moving = True
+        mx, my = win.cursor_pos()
+        mx, my = mx - self.bx, my - self.by
+        over = [n for n, (a, b, c, d) in self.areas.items() if a <= mx < c and b <= my < d]
+        self.hover = next((n for n in over if n not in (("flower", "bar", "card") if self.bar_shown else ())), None)
+        if not self.yielding:
+            self.bar.let_clicks_through(not over and not self.drag)
+        if self.bar_shown and self.morph == 0:
             if self.picking and not over and win.is_down(1):
                 self.picking = False
             self.draw_bar(dt)
-        elif self.mic != "off" or self.note.visible:
-            self.draw_note(now, dt)
+        elif not self.bar_shown and self.morph == 1:
+            moving = self.draw_mini(now, dt) or moving
 
+        moving = self.marks.step(now) or moving
+        shown = self.own + self.marks.windows()
+        if shown != self.hwnds:
+            self.hwnds = shown
+        self.cursor.typing = (int(now * 1.3 % 1 * art.DOTS) if win.animations() else 0) if self.status == "Typing" else None
+        if self.cursor.typing is not None:
+            self.ensure_cursor()
         on = self.load is not None or self.captions.showing() or self.cursor.path
         self.cursor.step(dt, 1 if on else 0, self.brain.busy and not self.cursor.path, self.load)
         self.captions.step(dt, self.cursor.pos, self.bounds())
-        return bool(on or self.cursor.alpha > 0.01 or self.captions.alpha > 0.01 or self.drag
-                    or self.mic != "off" or self.note.visible or 0 < self.opened < 1)
+        return bool(on or moving or self.cursor.alpha > 0.01 or self.captions.alpha > 0.01 or self.drag
+                    or self.mic != "off" or 0 < self.opened < 1)
 
     def bounds(self):
         """The screen Claude's cursor is on."""
+        x, y = self.cursor.pos or (0, 0)
+        every = self.all_screens()
+        return next((s for s in every if s[0] <= x < s[2] and s[1] <= y < s[3]), every[0])
+
+    def all_screens(self):
+        """[(left, top, right, bottom)], the main one first."""
         if not hasattr(self, "screens"):
             self.screens = [(m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"])
                             for m in self.hands._screens()]
-        x, y = self.cursor.pos or (0, 0)
-        return next((s for s in self.screens if s[0] <= x < s[2] and s[1] <= y < s[3]), self.screens[0])
+        return self.screens
 
 
 if __name__ == "__main__":

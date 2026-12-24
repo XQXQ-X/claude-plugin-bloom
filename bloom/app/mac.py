@@ -8,6 +8,7 @@ Windows and menus may only be touched from the main thread. Other threads go thr
 """
 import ctypes
 import fcntl
+import itertools
 import math
 import os
 import re
@@ -64,6 +65,11 @@ S = max([s.backingScaleFactor() for s in AppKit.NSScreen.screens()] or [2.0])
 
 
 def scale():
+    return S
+
+
+def scale_of(screen):
+    """Everything outside this file counts in points * S, so a mark has the same size on every screen."""
     return S
 
 
@@ -209,8 +215,11 @@ NONACTIVATING = 1 << 7                   # clicking it doesn't bring Bloom in fr
 EVERYWHERE = 1 | 1 << 4 | 1 << 6 | 1 << 8  # on every Space, stays put, not in the window switcher, over full-screen apps
 
 
+_numbers = itertools.count(-1, -1)
+
+
 def register(window):
-    hwnd = -len(_windows) - 1
+    hwnd = next(_numbers)
     _windows[hwnd] = window
     return hwnd
 
@@ -351,11 +360,23 @@ class Layer:
             self.panel.orderOut_(None)
             self.visible = False
 
+    def close(self):
+        """The layer can't be used again."""
+        self.visible = False
+        _windows.pop(self.hwnd, None)
+        self.panel.orderOut_(None)
+        self.panel.close()
+        self.panel = self.view = self.sheet = None
+
 
 def set_owner(hwnd, owner):
     """Keeps one window just above another. Both go below menus, so that Bloom's own menu can cover them."""
     _windows[owner].panel.setLevel_(25)
     _windows[hwnd].panel.setLevel_(26)
+
+
+def back_on_top(hwnds):
+    """Nothing to do: their level already keeps them above other apps."""
 
 
 def pass_clicks(hwnd, on):

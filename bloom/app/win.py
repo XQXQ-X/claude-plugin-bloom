@@ -84,6 +84,13 @@ _sig(u32.RegisterHotKey, w.BOOL, w.HWND, ctypes.c_int, w.UINT, w.UINT)
 _sig(u32.UnregisterHotKey, w.BOOL, w.HWND, ctypes.c_int)
 _sig(u32.GetAsyncKeyState, ctypes.c_short, ctypes.c_int)
 _sig(u32.VkKeyScanW, ctypes.c_short, w.WCHAR)
+_sig(u32.MonitorFromPoint, w.HANDLE, w.POINT, w.DWORD)
+_sig(u32.ReleaseDC, ctypes.c_int, w.HWND, w.HDC)
+_sig(u32.DestroyWindow, w.BOOL, w.HWND)
+_sig(g32.DeleteDC, w.BOOL, w.HDC)
+_sig(g32.DeleteObject, w.BOOL, w.HGDIOBJ)
+shcore = ctypes.WinDLL("shcore")
+_sig(shcore.GetDpiForMonitor, ctypes.c_long, w.HANDLE, ctypes.c_int, ctypes.POINTER(w.UINT), ctypes.POINTER(w.UINT))
 _sig(k32.GetModuleHandleW, w.HMODULE, w.LPCWSTR)
 _sig(g32.CreateCompatibleDC, w.HDC, w.HDC)
 _sig(g32.CreateDIBSection, w.HBITMAP, w.HDC, ctypes.POINTER(BMI), w.UINT,
@@ -138,7 +145,8 @@ class Layer:
         self.dc, self.win_dc = g32.CreateCompatibleDC(None), u32.GetDC(self.hwnd)
         bits = ctypes.c_void_p()
         bmi = BMI(size=40, w=wd, h=-h, planes=1, bits=32)
-        g32.SelectObject(self.dc, g32.CreateDIBSection(self.dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0))
+        self.bitmap = g32.CreateDIBSection(self.dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        g32.SelectObject(self.dc, self.bitmap)
         self.pixels = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_ubyte)), (h, wd, 4))
         self.visible, self.at, self.alpha, self.spot = False, None, None, None
         self.fade(0)
@@ -191,10 +199,25 @@ class Layer:
             u32.ShowWindow(self.hwnd, 0)
             self.visible = False
 
+    def close(self):
+        """Gives everything back to Windows. The layer can't be used again."""
+        self.pixels, self.visible = None, False
+        _windows.pop(self.hwnd, None)
+        u32.ReleaseDC(self.hwnd, self.win_dc)
+        u32.DestroyWindow(self.hwnd)
+        g32.DeleteDC(self.dc)
+        g32.DeleteObject(self.bitmap)
+
 
 def set_owner(hwnd, owner):
     """An owned window always stays above its owner."""
     u32.SetWindowLongPtrW(hwnd, -8, owner)
+
+
+def back_on_top(hwnds):
+    """Puts windows above others that are always on top too, in this order, without taking the keyboard."""
+    for hwnd in hwnds:
+        u32.SetWindowPos(hwnd, w.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200)
 
 
 def pass_clicks(hwnd, on):
@@ -225,6 +248,15 @@ def next_frame():
 
 def scale():
     return u32.GetDpiForSystem() / 96
+
+
+def scale_of(screen):
+    """The display scale of one of screens(). They can differ."""
+    middle = w.POINT(screen["left"] + screen["width"] // 2, screen["top"] + screen["height"] // 2)
+    x, y = w.UINT(), w.UINT()
+    if shcore.GetDpiForMonitor(u32.MonitorFromPoint(middle, 2), 0, ctypes.byref(x), ctypes.byref(y)):
+        return scale()
+    return x.value / 96
 
 
 def main_width():

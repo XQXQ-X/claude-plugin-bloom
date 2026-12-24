@@ -36,6 +36,19 @@ TOOLS = [
          ("x", "y", "to_x", "to_y", "caption")),
     tool("point", "Show the user where something is, without clicking.",
          {"x": X, "y": Y, "caption": CAPTION, "screen": SCREEN}, ("x", "y", "caption")),
+    tool("guide", "Draw on the user's screen to show them the way: arrows, lines, boxes and numbered steps. Clicks go through "
+         "them, and they clear themselves. Drawing again replaces what was there.",
+         {"marks": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {
+             "kind": {"type": "string", "enum": ["arrow", "line", "box", "step"],
+                      "description": "arrow points at x, y. step puts a numbered marker at x, y. line goes from x, y to to_x, to_y. "
+                                     "box goes around the area between those two corners."},
+             "x": X, "y": Y, "to_x": X, "to_y": Y,
+             "from_x": {**X, "description": "Where an arrow starts. Leave out from_x and from_y to have Bloom choose."}, "from_y": Y,
+             "number": {"type": "integer", "description": "For a step. Default: one more than the step before it."},
+             "label": {"type": "string", "description": "Up to about six words beside the mark"},
+             "screen": SCREEN}, "required": ["kind", "x", "y"]}},
+          "seconds": {"type": "number", "description": "How long they stay, 2 to 60. Default 20."},
+          "caption": CAPTION, "screen": SCREEN}, ("marks", "caption")),
     tool("open_url", "Open a web page in the user's browser.",
          {"url": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("url", "caption")),
     tool("confirm", "Ask the user to allow one specific action, and wait for the answer.",

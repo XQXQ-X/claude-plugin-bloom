@@ -1,5 +1,5 @@
 {
   "name": "bloom",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Opens Bloom, Claude with its own cursor on your screen, or brings it back if it is minimised."
 }

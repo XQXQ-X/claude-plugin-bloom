@@ -6,11 +6,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
+import icons
 import models
 from system import MAC, win
 
 S = win.scale()                     # display scaling
-SS = 4                              # draw this much larger, then shrink for smooth edges
 
 CREAM = (255, 247, 239)
 CREAM_DEEP = (252, 232, 216)
@@ -28,11 +28,15 @@ def px(n):
     return round(n * S)
 
 
-@functools.cache
 def font(size, bold=True):
+    return font_px(px(size), bold)
+
+
+@functools.cache
+def font_px(pixels, bold=True):
     if MAC:
-        return win.font(px(size), bold)
-    return ImageFont.truetype("seguisb.ttf" if bold else "segoeui.ttf", px(size))
+        return win.font(pixels, bold)
+    return ImageFont.truetype("seguisb.ttf" if bold else "segoeui.ttf", pixels)
 
 
 @functools.cache
@@ -60,11 +64,19 @@ def gradient(size, start, end, angle=0.8):
 def rounded(wd, h, r, fx=0.0, fy=0.0):
     """Smooth-edged mask of a rounded rectangle, worked out from distances rather than drawn large and shrunk.
     fx, fy: how far into its first pixel the shape starts."""
-    x = np.abs(np.arange(int(np.ceil(wd + fx)) + 1) + 0.5 - fx - wd / 2) - (wd / 2 - r)
-    y = np.abs(np.arange(int(np.ceil(h + fy)) + 1) + 0.5 - fy - h / 2) - (h / 2 - r)
+    n, h1 = int(np.ceil(wd + fx)) + 1, int(np.ceil(h + fy)) + 1
+    # away from the corners every column is the same, so of a wide shape only the ends are worked out
+    end = int(np.ceil(r + max(fx, 1))) + 2
+    whole = n <= 2 * end + 1
+    columns = np.arange(n) if whole else np.r_[:end + 1, n - end:n]
+    x = np.abs(columns + 0.5 - fx - wd / 2) - (wd / 2 - r)
+    y = np.abs(np.arange(h1) + 0.5 - fy - h / 2) - (h / 2 - r)
     gx, gy = np.maximum(x, 0)[None, :], np.maximum(y, 0)[:, None]
     d = np.sqrt(gx * gx + gy * gy) + np.minimum(np.maximum(x[None, :], y[:, None]), 0) - r
-    return Image.fromarray((np.clip(0.5 - d, 0, 1) * 255).astype(np.uint8), "L")
+    part = (np.clip(0.5 - d, 0, 1) * 255).astype(np.uint8)
+    if not whole:
+        part = np.hstack([part[:, :end], np.repeat(part[:, end:end + 1], n - 2 * end, 1), part[:, end + 1:]])
+    return Image.fromarray(part, "L")
 
 
 def pill(img, box, r, color, opacity=1.0):
@@ -94,6 +106,19 @@ def shadow(img, mask, blur, dy, opacity, at=(0, 0)):
     big = Image.new("L", img.size)
     big.paste(mask, (at[0], at[1] + px(dy)))
     paint(img, big.filter(ImageFilter.GaussianBlur(px(blur))), NIGHT, opacity)
+
+
+def quick_shadow(img, mask, blur, dy, opacity, at):
+    """shadow() for a moving picture: blurred at a quarter of the size, which looks the same and takes a fraction of the time."""
+    room = px(blur) * 3
+    big = Image.new("L", (mask.width + 2 * room, mask.height + 2 * room))
+    big.paste(mask, (room, room))
+    small = big.reduce(4).filter(ImageFilter.GaussianBlur(px(blur) / 4))
+    soft = small.resize((small.width * 4, small.height * 4), Image.BILINEAR)
+    left, top = at[0] - room, at[1] + px(dy) - room
+    x, y = max(0, left), max(0, top)
+    soft = soft.crop((x - left, y - top, min(soft.width, img.width - left), min(soft.height, img.height - top)))
+    paint(img, soft, NIGHT, opacity, (x, y))
 
 
 # ---------------------------------------------------------------- the loading flower
@@ -207,10 +232,36 @@ def _hanging_flower():
     return big.filter(SOFT)
 
 
-def cursor(turn=0.0, load=None, press=0.0, ripple=None, stretch=(0.0, 0.0), offset=(0.0, 0.0)):
+DOTS = 12                   # steps in one round of the typing icon
+
+
+@functools.lru_cache(DOTS)
+def _typing(step):
+    """The typing icon on a small disc, twice as large as it is shown: a text cursor, and three dots that light up in turn."""
+    k, wide = S * 2, 38
+    n = math.ceil((wide + 12) * k)
+    c, r = n / 2, wide / 2 * k
+    img = Image.new("RGBA", (n, n))
+    side = math.ceil(r * 2) + 1
+    shadow(img, rounded(r * 2, r * 2, r), 5, 3, 0.35, (round(c - r),) * 2)
+    pill(img, (c - r, c - r, c + r, c + r), r, gradient((side, side), EMBER, AMBER))
+    r -= 2.2 * k
+    pill(img, (c - r, c - r, c + r, c + r), r, CREAM)
+    size = round(23 * k)
+    at = (round(c - size / 2),) * 2
+    beam, *dots = icons.parts("typing", size)
+    paint(img, beam, INK, at=at)
+    for i, dot in enumerate(dots):
+        ago = (step / DOTS * 4 - i) % 4   # one dot after another, then a short rest
+        paint(img, dot, EMBER, 1.0 if ago < 1 else max(0.28, 1 - (ago - 1) * 0.6), at)
+    return img.filter(SOFT)
+
+
+def cursor(turn=0.0, load=None, press=0.0, ripple=None, stretch=(0.0, 0.0), offset=(0.0, 0.0), typing=None):
     """turn: how far the arrow leans. press: 0 to 1, pushed down by a click.
     load: while Bloom works, how far round the loading flower is, 0 to 1. Otherwise None, for Bloom's own flower.
-    ripple: 0 to 1 through the click ring, or None. offset: the part of a pixel left over from its position."""
+    ripple: 0 to 1 through the click ring, or None. offset: the part of a pixel left over from its position.
+    typing: while Bloom types, the step of the typing icon, which then takes the flower's place."""
     n = px(BOX)
     img = Image.new("RGBA", (n, n))
     if ripple is not None:
@@ -226,8 +277,8 @@ def cursor(turn=0.0, load=None, press=0.0, ripple=None, stretch=(0.0, 0.0), offs
     # the flower hangs off the arrow, so it swings with it
     a, reach = math.radians(45 + turn), 57 * S * size
     at = tip[0] + reach * math.cos(a), tip[1] + reach * math.sin(a)
-    if load is None:
-        big = _hanging_flower()
+    if load is None or typing is not None:
+        big = _hanging_flower() if typing is None else _typing(typing)
         img.alpha_composite(_placed(big, (big.width / 2,) * 2, at, 0, size=size))
         return img
     wide = round(LOADER * S * size * 2) / 2
@@ -301,46 +352,23 @@ def caption(lines, first, ages, box):
 
 # ---------------------------------------------------------------- bar
 
-BAR_W, BAR_H, BAR_M = 712, 60, 26
+METER_W = 28               # the usage ring beside the microphone
+BAR_W, BAR_H, BAR_M = 712 + METER_W + 10, 60, 26
 END = BAR_W - 32           # the round button ends here; after it comes the one that minimises
 CARD_W = 500
 PICK_W = 166
-ENTRY = (66, 14, END - 66 - 116 - PICK_W - 8, 32)  # x, y, w, h inside the bar
+ENTRY = (66, 14, END - 66 - 116 - METER_W - 10 - PICK_W - 8, 32)  # x, y, w, h inside the bar
 WINDOW = (px(BAR_W + 2 * BAR_M), px(2 * BAR_M + BAR_H + 296))
 WAVE_STEP = 5              # space between the bars of the sound meter
-WAVE_BARS = (END - 66 - 118) // WAVE_STEP
+WAVE_BARS = (END - 66 - 118 - METER_W - 10) // WAVE_STEP
 
 
-@functools.cache
-def _glyph(name):
-    """A white-on-black icon mask, 28 units wide, with its middle in the middle."""
-    n, k = px(28) * SS, S * SS
-    m = Image.new("L", (n, n))
-    d, c = ImageDraw.Draw(m), n / 2
-
-    def stroke(points, wide):
-        pts = [(c + x * k, c + y * k) for x, y in points]
-        d.line(pts, fill=255, width=round(wide * k), joint="curve")
-        for x, y in pts:
-            d.ellipse([x - wide * k / 2, y - wide * k / 2, x + wide * k / 2, y + wide * k / 2], fill=255)
-    if name == "mic":
-        d.rounded_rectangle([c - 3.6 * k, c - 9 * k, c + 3.6 * k, c + 2.5 * k], 3.6 * k, fill=255)
-        d.arc([c - 7 * k, c - 8 * k, c + 7 * k, c + 6 * k], 5, 175, fill=255, width=round(1.9 * k))
-        stroke([(0, 5.5), (0, 9)], 1.9)
-    elif name == "stop":
-        d.rounded_rectangle([c - 6 * k, c - 6 * k, c + 6 * k, c + 6 * k], 2.4 * k, fill=255)
-    elif name == "send":
-        stroke([(0, 7), (0, -7)], 2.8)
-        stroke([(-6, -1), (0, -7), (6, -1)], 2.8)
-    elif name == "down":
-        stroke([(-3.6, -1.8), (0, 1.8), (3.6, -1.8)], 1.8)
-    elif name == "minimise":
-        stroke([(-5, 0), (5, 0)], 2.2)
-    return m.resize((px(28),) * 2, Image.LANCZOS)
+def icon(img, name, cx, cy, color, size=20):
+    n = px(size)
+    paint(img, icons.mask(name, n), color, at=(round(cx - n / 2), round(cy - n / 2)))
 
 
-def icon(img, name, cx, cy, color):
-    paint(img, _glyph(name), color, at=(round(cx - px(14)), round(cy - px(14))))
+OVER, DOWN = (248, 220, 200), (243, 200, 174)   # behind a button that is pointed at, and one that is held down
 
 
 def _disc(img, cx, cy, r, color, opacity=1.0):
@@ -488,10 +516,10 @@ def _wave_color(wd, h):
     return gradient((wd, h), (222, 56, 8), AMBER, 0)
 
 
-def _wave(img, levels, shift, left=None, top=None, tall_as=42):
+def _wave(img, levels, shift):
     """The live sound meter. levels: 0 to 1, newest last. shift: 0 to 1, how far it has moved towards the next bar."""
-    wd, h, step, r = px(len(levels) * WAVE_STEP), px(tall_as), WAVE_STEP * S, 1.45 * S
-    left, top = left or px(BAR_M + 66), top or px(BAR_M) + (px(BAR_H) - h) // 2
+    wd, h, step, r = px(len(levels) * WAVE_STEP), px(42), WAVE_STEP * S, 1.45 * S
+    left, top = px(BAR_M + 66), px(BAR_M) + (px(BAR_H) - h) // 2
     x = (wd - np.arange(wd) - 0.5) / step - shift   # in bars from the right edge
     i = np.floor(x).astype(int)
     tall = np.array([*levels, 0.0])[np.clip(len(levels) - 1 - i, -1, len(levels) - 1)]
@@ -506,51 +534,94 @@ def _wave(img, levels, shift, left=None, top=None, tall_as=42):
     img.alpha_composite(layer, (left, top))
 
 
+TRACK, BLUE, NEARLY, RED = (202, 202, 202), (37, 125, 224), (240, 140, 0), (211, 38, 24)
+NEAR, LOW = 80, 90         # percent used at which the ring changes colour
+
+
+def used_color(used):
+    return RED if used >= LOW else NEARLY if used >= NEAR else BLUE
+
+
+@functools.lru_cache(256)
+def _ring(size, line, used):
+    """A grey ring, with an arc that runs clockwise from the top for how much is used. size and line: real pixels."""
+    n, r = math.ceil(size) + 2, (size - line) / 2
+    x, y = np.arange(n)[None, :] + 0.5 - n / 2, np.arange(n)[:, None] + 0.5 - n / 2
+    track = icons.cover(np.abs(np.hypot(x, y) - r), line / 2)
+    img = Image.new("RGBA", (n, n))
+    paint(img, Image.fromarray((track * 255).round().astype(np.uint8), "L"), TRACK)
+    if used:
+        # round ends would make the arc look longer than it is, so it stops that much sooner
+        whole, end = used >= 99.5, math.tau * used / 100
+        start, end = (0, math.tau) if whole else sorted((min(line / 2 / r, end / 2), max(end - line / 2 / r, end / 2)))
+        d = np.abs(np.hypot(x, y) - r)
+        turn = np.arctan2(x, -y) % math.tau
+        for a in (start, end):
+            tip = np.hypot(x - r * math.sin(a), y + r * math.cos(a))
+            d = np.where((turn < start) | (turn > end), 1e6, d) if a == start else d
+            d = np.minimum(d, tip)
+        paint(img, Image.fromarray((icons.cover(d, line / 2) * 255).round().astype(np.uint8), "L"), used_color(used))
+    return img
+
+
+def ring(img, cx, cy, size, used, hover=False):
+    """How much of the plan is used. used: 0 to 100, or None while that isn't known."""
+    if used is not None and used >= LOW:
+        _disc(img, cx, cy, (size / 2 + 4) * S, RED, 0.24 if hover else 0.15)
+    elif hover:
+        _disc(img, cx, cy, (size / 2 + 4) * S, CREAM_DEEP)
+    pic = _ring(size * S, max(1.5, size * 0.14 * S), used or 0)
+    img.alpha_composite(pic, (round(cx - pic.width / 2), round(cy - pic.height / 2)))
+
+
 @functools.lru_cache(96)
-def _bar(action, hover, label, listening):
+def _bar(action, hover, label, listening, press):
     img = _base().copy()
     m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
     cy = m + h // 2
     if not listening:
-        x1 = m + px(END - 114)
+        x1 = m + px(END - 124 - METER_W)
         box = (x1 - px(PICK_W), cy - px(17), x1, cy + px(17))
-        pill(img, box, px(17), (248, 220, 200) if hover == "picker" else CREAM_DEEP)
+        pill(img, box, px(17), DOWN if press == "picker" else OVER if hover == "picker" else CREAM_DEEP)
         ImageDraw.Draw(img).text(((box[0] + box[2]) / 2 - px(8), cy), label, font=font(13), fill=INK, anchor="mm")
-        icon(img, "down", box[2] - px(15), cy + px(1), MUTED)
+        icon(img, "up" if press == "picker" else "down", box[2] - px(16), cy, INK if hover == "picker" else MUTED, 18)
         cx = m + px(END - 86)
         if hover == "mic":
-            _disc(img, cx, cy, px(19), CREAM_DEEP)
-        icon(img, "mic", cx, cy, INK)
+            _disc(img, cx, cy, px(19), DOWN if press == "mic" else CREAM_DEEP)
+        icon(img, "mic", cx, cy, (196, 52, 10) if hover == "mic" else INK, 20 if press == "mic" else 22)
     cx = m + px(END - 34)
-    _disc(img, cx, cy, px(20), _send_fill(hover == "send"))
-    icon(img, action, cx, cy, (255, 255, 255))
+    _disc(img, cx, cy, px(18 if press == "send" else 20), _send_fill(hover == "send"))
+    icon(img, action, cx, cy, (255, 255, 255), 20 if press == "send" else 22)
     cx = m + px(END + 6)
     if hover == "minimise":
-        _disc(img, cx, cy, px(14), CREAM_DEEP)
-    icon(img, "minimise", cx, cy, INK if hover == "minimise" else MUTED)
+        _disc(img, cx, cy, px(14), DOWN if press == "minimise" else CREAM_DEEP)
+    icon(img, "minimise", cx, cy, INK if hover == "minimise" else MUTED, 16 if press == "minimise" else 18)
     return img
 
 
-def bar(action, hover, label, chip, card, opened, sound=None, left=None, working=False):
+def bar(action, hover, label, chip, card, opened, sound=None, left=None, working=False, press=None, used=None):
     """action: "send" or "stop". card: None or (its kind, its arguments...). opened: 0 to 1, how far it has appeared.
     sound: while listening, (levels, shift, level now). left: how much of the countdown to sending is left, 0 to 1.
+    used: how much of the plan is used, 0 to 100, or None if that isn't known. press: the button that is held down.
     working: leaves room in the line under the bar for the loading flower.
     Returns the picture, the clickable areas, where the contents end, and the box for the loading flower or None."""
-    img = _bar(action, hover if hover in ("mic", "send", "picker", "minimise") else None, label, bool(sound)).copy()
+    img = _bar(action, hover if hover in ("mic", "send", "picker", "minimise") else None, label, bool(sound), press).copy()
     m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
-    cy, x1, end = m + h // 2, m + px(END - 114), m + px(END)
+    cy, x1, end = m + h // 2, m + px(END - 124 - METER_W), m + px(END)
     areas = {"flower": (m, m, m + px(60), m + h),
              "mic": (end - px(108), cy - px(22), end - px(62), cy + px(22)),
+             "usage": (end - px(114 + METER_W), cy - px(20), end - px(110), cy + px(20)),
              "send": (end - px(58), cy - px(24), end - px(12), cy + px(24)),
              "minimise": (end - px(12), cy - px(24), m + wd - px(2), cy + px(24)),
              "bar": (m, m, m + wd, m + h)}
+    ring(img, end - px(114) - px(METER_W) / 2, cy, 19, used, hover == "usage")
     if sound:
         levels, shift, loud = sound
         _wave(img, levels, shift)
         cx = end - px(86)
         _disc(img, cx, cy, (18 + 6 * loud) * S, AMBER, 0.55)
-        _disc(img, cx, cy, px(18), (96, 44, 26) if hover == "mic" else NIGHT)
-        icon(img, "stop", cx, cy, (255, 255, 255))
+        _disc(img, cx, cy, px(16 if press == "mic" else 18), (96, 44, 26) if hover == "mic" else NIGHT)
+        icon(img, "stop", cx, cy, (255, 255, 255), 20)
     else:
         areas = {"picker": (x1 - px(PICK_W), cy - px(19), x1, cy + px(19)), **areas}
     top = m + h + px(10)
@@ -583,41 +654,171 @@ def bar(action, hover, label, chip, card, opened, sound=None, left=None, working
     return img, areas, end, spot
 
 
-# ---------------------------------------------------------------- while the bar is minimised
+# ---------------------------------------------------------------- minimised
 
-NOTE_W, NOTE_H = 420, 48                 # what shows that Bloom is listening
-NOTE = (px(NOTE_W + 2 * BAR_M), px(2 * BAR_M + NOTE_H + 34))
+BLOB = 46                  # the flower
+BLOB_Y = BAR_M + 10        # its middle, from the top of the window
+PILL_Y, PILL_H = BLOB_Y + 21, 26   # the pill tucks in just under it
+MINI = (px(440), px(150))  # the picture: the flower, the pill, and up to two lines under it
+SPOT = 26                  # what the ring takes up in the pill
 
 
-@functools.cache
-def _note_base(second):
-    img = Image.new("RGBA", NOTE)
-    m, wd, h = px(BAR_M), px(NOTE_W), px(NOTE_H) + (px(30) if second else 0)
-    shadow(img, rounded(wd, h, px(24)), 11, 6, 0.30, (m, m))
-    pill(img, (m, m, m + wd, m + h), px(24), gradient((wd + 1, h + 1), EMBER, AMBER))
-    e = max(1, px(1.6))
-    pill(img, (m + e, m + e, m + wd - e, m + h - e), px(24) - e, CREAM)
-    img.alpha_composite(flower(34), (m + px(8), m + px(NOTE_H) // 2 - px(17)))
+def mini_width(label, stop):
+    """How wide the pill wants to be, in real pixels."""
+    if not label and not stop:
+        return px(SPOT)
+    return px(SPOT + 1) + round(font(13).getlength(label)) + px(27 if stop else 11)
+
+
+def _mini_pill(img, cx, label, stop, hover, press, used, wide, opacity=1.0):
+    """Returns the clickable areas."""
+    layer = img if opacity >= 1 else Image.new("RGBA", img.size)
+    x0, y0, h = cx - round(wide) // 2, px(PILL_Y), px(PILL_H)
+    x1, cy = x0 + round(wide), y0 + h / 2
+    shadow(layer, rounded(x1 - x0, h, h / 2), 5, 3, 0.30, (x0, y0))
+    pill(layer, (x0, y0, x1, y0 + h), h / 2, (240, 178, 140))
+    e = max(1, px(1))
+    pill(layer, (x0 + e, y0 + e, x1 - e, y0 + h - e), h / 2 - e, CREAM)
+    ring(layer, x0 + px(SPOT) / 2, cy, 14, used)
+    areas = {}
+    if label:
+        # while the pill grows or shrinks, the words stay inside it
+        words = Image.new("L", (max(1, x1 - x0 - px(SPOT) - px(24 if stop else 6)), h))
+        ImageDraw.Draw(words).text((px(1), h / 2), label, font=font(13), fill=255, anchor="lm")
+        paint(layer, words, INK, at=(x0 + px(SPOT), y0))
+    if stop:
+        on, sx = hover == "stop", x1 - px(13)
+        _disc(layer, sx, cy, (8.2 if press == "stop" else 9.6 if on else 9) * S, (211, 38, 24) if on else NIGHT)
+        icon(layer, "stop", sx, cy, (255, 255, 255), 14)
+        areas["stop"] = (x1 - px(28), y0 - px(2), x1 + px(3), y0 + h + px(4))
+    if layer is not img:
+        layer.putalpha(layer.getchannel("A").point(lambda a: int(a * opacity)))
+        img.alpha_composite(layer)
+    areas["usage"] = (x0, y0, x0 + px(SPOT), y0 + h)
+    areas["pill"] = (x0, y0, x1, y0 + h)
+    return areas
+
+
+@functools.lru_cache(32)
+def _blob(size, working):
+    """The flower and its shadow. While Bloom works, a pale disc for the loading flower."""
+    n = px(size) + px(20)
+    img, c = Image.new("RGBA", (n, n)), n / 2
+    if working:
+        r = px(size) / 2 - px(2)
+        shadow(img, rounded(r * 2, r * 2, r), 5, 3, 0.32, (round(c - r),) * 2)
+        pill(img, (c - r, c - r, c + r, c + r), r, gradient((math.ceil(r * 2) + 1,) * 2, EMBER, AMBER))
+        r -= max(1, 1.6 * S)
+        pill(img, (c - r, c - r, c + r, c + r), r, CREAM)
+        return img
+    shape = flower(size)
+    at = ((n - shape.width) // 2,) * 2
+    shadow(img, shape.getchannel("A"), 5, 3, 0.36, at)
+    img.alpha_composite(shape, at)
     return img
 
 
-def note(status, words, levels, shift):
-    """A small sign that Bloom is listening: the sound meter, and the end of what was heard."""
-    img = _note_base(bool(words)).copy()
-    d, m, f, small = ImageDraw.Draw(img), px(BAR_M), font(15), font(13)
-    cy = m + px(NOTE_H) // 2
-    room = px(NOTE_W - 66 - 18) - round(small.getlength(status))
-    bars = min(len(levels), int(room / px(WAVE_STEP)))
-    _wave(img, levels[-bars:], shift, px(BAR_M + 52), cy - px(17), 34)
-    d.text((m + px(NOTE_W - 18), cy), status, font=small, fill=MUTED, anchor="rm")
-    if words:
-        line, wide = [], px(NOTE_W - 40)
-        for word in reversed(words.split()):
-            if f.getlength(" ".join([word, *line])) > wide - px(16):
-                line.insert(0, "\u2026")
-                break
-            line.insert(0, word)
-        d.text((m + px(20), m + px(NOTE_H + 11)), " ".join(line), font=f, fill=INK, anchor="lm")
+@functools.lru_cache(64)
+def _glow(r):
+    """Soft light around the flower while it hears something. r: real pixels."""
+    d = np.hypot(np.arange(2 * r)[None, :] + 0.5 - r, np.arange(2 * r)[:, None] + 0.5 - r) / r
+    img = Image.new("RGBA", (2 * r, 2 * r), (*AMBER, 255))
+    img.putalpha(Image.fromarray((np.clip(1 - d, 0, 1) ** 0.7 * 235).astype(np.uint8), "L"))
+    return img
+
+
+def _put_blob(img, cx, cy, size, load=None, loud=0.0):
+    if loud:
+        glow = _glow(px(size / 2 + 3 + 9 * loud))
+        img.alpha_composite(glow, (cx - glow.width // 2, cy - glow.height // 2))
+    pic = _blob(size, load is not None)
+    img.alpha_composite(pic, (round(cx - pic.width / 2), round(cy - pic.height / 2)))
+    if load is not None:
+        turning = loader(px(size - 14), load)
+        img.alpha_composite(turning, (round(cx - turning.width / 2), round(cy - turning.height / 2)))
+
+
+def tail(text, fnt, width):
+    """The end of a text that is too long for its place."""
+    if fnt.getlength(text) <= width:
+        return text
+    line = []
+    for word in reversed(text.split()):
+        if fnt.getlength(" ".join(["\u2026", word, *line])) > width:
+            break
+        line.insert(0, word)
+    return " ".join(["\u2026", *line])
+
+
+def mini(label, stop, hover, press, used, wide, load, loud, note):
+    """Bloom while it is minimised: a small flower, and under it a pill with the usage ring, what Bloom is doing and a stop button.
+    wide: the pill's width now. load: how far round the loading flower is, or None. loud: 0 to 1, how loud it is while listening.
+    note: lines to show under the pill. Returns the picture, its clickable areas and where it ends."""
+    img = Image.new("RGBA", MINI)
+    cx, cy = MINI[0] // 2, px(BLOB_Y)
+    areas = _mini_pill(img, cx, label, stop, hover, press, used, wide)
+    size = BLOB - 2 if press == "flower" else BLOB + 2 if hover in ("flower", "pill") else BLOB
+    _put_blob(img, cx, cy, size, load, loud)
+    r = px(BLOB) // 2 - px(1)
+    areas["flower"] = (cx - r, cy - r, cx + r, cy + r)
+    end = px(PILL_Y + PILL_H)
+    if note:
+        f = font(13)
+        lines = [tail(line, f, MINI[0] - px(40)) for line in note]
+        wd, h = round(max(f.getlength(line) for line in lines)) + px(26), px(20) * len(lines) + px(8)
+        x, y = (MINI[0] - wd) // 2, end + px(6)
+        pill(img, (x, y, x + wd, y + h), px(14), NIGHT, 0.88)
+        for i, line in enumerate(lines):
+            ImageDraw.Draw(img).text((cx, y + px(14) + i * px(20)), line, font=f, fill=CREAM, anchor="mm")
+        end = y + h
+    return img, areas, end
+
+
+def content(img):
+    """What is on the bar, without the bar itself and the flower, for the moment it shrinks."""
+    m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
+    e = px(4)
+    pic = img.crop((m, m, m + wd, m + h))
+    keep = Image.new("L", pic.size)
+    keep.paste(rounded(wd - 2 * e, h - 2 * e, h / 2 - e), (e, e))
+    keep.paste(0, (0, 0, px(58), h))
+    pic.putalpha(ImageChops.multiply(pic.getchannel("A"), keep))
+    return pic
+
+
+@functools.cache
+def _rim():
+    return gradient((128, 32), EMBER, AMBER)
+
+
+def morph(t, inside, used):
+    """Between the bar (t = 0) and the small flower (t = 1). inside: what content() gave."""
+    m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
+    img = Image.new("RGBA", (WINDOW[0], 2 * m + h))
+    mid, small = WINDOW[0] / 2, 32 * S
+    w1, h1 = wd + (small - wd) * t, h + (small - h) * t
+    cy = m + h / 2 + (px(BLOB_Y) - m - h / 2) * t
+    box = (mid - w1 / 2, cy - h1 / 2, mid + w1 / 2, cy + h1 / 2)
+    solid = min(1.0, (1 - t) / 0.2)
+    if t > 0.7:
+        _mini_pill(img, round(mid), "", False, None, None, used, px(SPOT), (t - 0.7) / 0.3)
+    if solid > 0:
+        body = rounded(w1, h1, h1 / 2)
+        quick_shadow(img, body, 12, 7, 0.30 * solid, (round(box[0]), round(box[1])))
+        pill(img, box, h1 / 2, _rim(), solid)
+        e = 1.6 * S
+        pill(img, (box[0] + e, box[1] + e, box[2] - e, box[3] - e), h1 / 2 - e, CREAM, solid)
+    shown = max(0.0, 1 - t / 0.35)
+    if shown:
+        mask = Image.new("L", inside.size)
+        mask.paste(rounded(w1, h1, h1 / 2), (round(box[0] - m), round(box[1] - m)))
+        part = inside.copy()
+        part.putalpha(ImageChops.multiply(inside.getchannel("A"), mask).point(lambda a: int(a * shown)))
+        img.alpha_composite(part, (m, m))
+    size = 42 + (BLOB - 42) * t + 3 * math.sin(math.pi * max(0.0, t - 0.6) / 0.4)   # a little spring as it lands
+    x = m + px(32) + (mid - m - px(32)) * t
+    pic = flower(round(size))
+    img.alpha_composite(pic, (round(x - pic.width / 2), round(cy - pic.height / 2)))
     return img
 
 

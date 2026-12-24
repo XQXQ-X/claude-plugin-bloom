@@ -1,6 +1,6 @@
 # Trying Bloom on a Mac
 
-You are the first person to run Bloom on a real Mac, so some things may not work. Go from top to bottom and note the number of anything that fails. It takes about 20 minutes, plus downloads.
+You are the first person to run Bloom on a real Mac, so some things may not work. Go from top to bottom and note the number of anything that fails. It takes about 25 minutes, plus downloads.
 
 Close anything private first: Claude sees the screen while Bloom works. Pressing **Esc twice** stops it at any time.
 
@@ -24,7 +24,7 @@ Close anything private first: Claude sees the screen while Bloom works. Pressing
 
 ## Look and typing
 
-- [ ] **10.** The text on the bar is sharp, and nothing is cut off.
+- [ ] **10.** The text on the bar is sharp, and nothing is cut off. Within half a minute the grey ring beside the microphone fills with some blue. Point at it: it says how much is used.
 - [ ] **11.** Click in the box, type `What do you see on my screen?` and press Return. The petals turn, then a caption answers correctly.
 - [ ] **12.** Drag the flower on the bar. The bar moves, and so does its text box.
 - [ ] **13.** Copy some text, click in the box and press Command + V. The text appears.
@@ -52,11 +52,21 @@ Close anything private first: Claude sees the screen while Bloom works. Pressing
 
 ## Coming and going
 
-- [ ] **26.** Press Control + Shift + Space. The bar goes away. Press it again and it comes back.
-- [ ] **27.** With the bar away, click the flower in the menu bar. The bar comes back. Right-click the flower for the menu.
-- [ ] **28.** With the bar away, type `/bloom` in Claude. It comes back.
+- [ ] **26.** Press Control + Shift + Space. The bar shrinks to a small flower at the top of the screen. Press it again and it grows back.
+- [ ] **27.** With Bloom minimised, click the flower in the menu bar. The bar comes back. Right-click the flower for the menu.
+- [ ] **28.** With Bloom minimised, type `/bloom` in Claude. It comes back.
 - [ ] **29.** If you use the Claude desktop app, click the Bloom flower above the message box in the Code tab.
 - [ ] **30.** Choose **Quit Bloom** from the menu, then open **Bloom** from the Applications folder inside your home folder.
+
+## The small flower and drawings
+
+- [ ] **31.** Click the two small arrows at the end of the bar. It shrinks smoothly to a flower with a small ring under it. One click on the flower opens it again.
+- [ ] **32.** Minimise it and click things right beside the flower. The app behind gets those clicks.
+- [ ] **33.** Minimise it, hold **right Option** and talk. The pill says "Listening". Click its round stop button: nothing gets sent.
+- [ ] **34.** Minimise it, hold **right Option**, say "open TextEdit and type a short story", and let go. The pill changes between things like "Thinking", "Clicking" and "Typing", and while it types, a text icon shows beside Bloom's cursor. Click the stop button: it stops at once.
+- [ ] **35.** Minimise it, quit Bloom from the menu bar icon, and open it again. It opens as the small flower.
+- [ ] **36.** Ask "Show me with arrows and numbers how to change the wallpaper". The marks point at the right places, you can click through them, and they go away.
+- [ ] **37.** If you have a second screen, ask the same with System Settings on that screen. The marks still line up and look sharp.
 
 ## If something fails
 

@@ -115,6 +115,29 @@ macOS asks before an app may see the screen or use the mouse. Bloom tells you wh
 
 Quit Bloom from its menu bar icon, run `claude plugin uninstall bloom@bloom-on-this-pc`, then delete **Bloom** from the Applications folder inside your home folder. The `Bloom` folder in your home folder holds your conversations and the files Claude made; delete it if you don't want them.
 
+## The small flower
+
+Minimise Bloom and it shrinks to a small flower at the top of the screen, with a pill under it that shows what Bloom is doing:
+Listening, Thinking, Clicking, Typing and so on.
+
+- Click the flower or the pill to open Bloom again. Drag it to move it.
+- The round stop button is there whenever there is something to stop. It stops the microphone, Claude, and anything drawn on the screen.
+- Only the flower and the pill take clicks. Everything around them goes to the app behind.
+- Bloom opens the way you left it, also after a restart.
+
+## The usage ring
+
+The grey ring fills up with blue as you use your Claude plan, clockwise from the top, for whichever limit is closest: the current
+session or the week. It turns amber at 80% and red at 90%. Point at it for the exact figures and when they reset; click it on the
+bar to check again. Bloom asks Claude Code for the figure, which uses no tokens: after each reply, every minute while Claude works,
+and every five minutes otherwise. If Claude Code can't say, the ring is empty.
+
+## Showing you the way
+
+Ask something like "show me where to change the wallpaper" and Bloom can draw on the screen: arrows, lines, boxes and numbered steps.
+Clicks go straight through them. They clear themselves after a while, when Bloom clicks or types, when you press Esc, and when you
+ask for something else.
+
 ## Good to know
 
 Bloom lets Claude see your screen and use your mouse and keyboard. Close anything private first, and keep an eye on what it does. Press Esc twice to stop it.

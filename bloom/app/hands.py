@@ -11,9 +11,11 @@ import webbrowser
 import numpy as np
 from PIL import Image
 
+import marks as marks_mod
 from link import LINK
 from system import win
 
+CHANGES = {"click", "type", "press", "scroll", "drag", "open_url"}  # after these, marks would point at the wrong things
 MAX_WIDTH = 1440  # screenshots are scaled down to this before Claude sees them
 
 
@@ -36,7 +38,8 @@ class Hands:
         self.user_moved = 0.0
         self.sent_esc = 0.0
         self.actions = {n: getattr(self, "do_" + n) for n in (
-            "screenshot", "click", "type", "press", "scroll", "drag", "point", "open_url", "confirm", "say", "ask")}
+            "screenshot", "click", "type", "press", "scroll", "drag", "point", "guide", "open_url", "confirm", "say", "ask")}
+        self.now = None                       # the action being done
         threading.Thread(target=self._watch_mouse, daemon=True).start()
 
     # -- the user's mouse
@@ -146,6 +149,8 @@ class Hands:
         if cmd in ("show", "minimise", "quit"):  # for the icon in Claude; it never waits for what Claude is doing
             self.ui.post("window", cmd)
             return {"ok": True, "text": "Done."}
+        if cmd == "hello":  # is Bloom open?
+            return {"ok": True, "text": "Bloom is open."}
         if cmd not in self.actions:
             return {"ok": False, "text": f"Unknown command {cmd}"}
         if why := win.blocked(cmd):
@@ -158,6 +163,9 @@ class Hands:
                 if args.get("caption"):
                     self.ui.post("caption", args["caption"])
                 args.pop("caption", None)
+                if cmd in CHANGES:
+                    self.ui.post("marks", None)
+                self.now = cmd
                 return self.actions[cmd](epoch, **args)
             except Stopped:
                 return {"ok": False, "text": "The user pressed stop. Don't do anything else."}
@@ -166,6 +174,8 @@ class Hands:
                                   "The user took over the mouse, so this action was NOT done. Here is the screen now.")
             except (ValueError, TypeError, KeyError, RuntimeError) as e:
                 return {"ok": False, "text": str(e)}
+            finally:
+                self.now = None
 
     def do_screenshot(self, epoch, screen=1, wait=0):
         self._sleep(min(wait, 10), epoch)
@@ -240,6 +250,36 @@ class Hands:
             self.ui.post("ripple")
             self._sleep(0.6, epoch)
         return {"ok": True, "text": "Shown."}
+
+    def do_guide(self, epoch, marks, screen=1, seconds=20):
+        """Draws arrows, lines, boxes and numbered steps. They go away by themselves."""
+        if not isinstance(marks, list) or not 1 <= len(marks) <= marks_mod.MOST:
+            raise ValueError(f"marks must be a list of 1 to {marks_mod.MOST}.")
+        out, step = [], 0
+        for m in marks:
+            if not isinstance(m, dict) or m.get("kind") not in marks_mod.KINDS:
+                raise ValueError(f"Each mark needs a kind: {', '.join(marks_mod.KINDS)}.")
+            n = m.get("screen", screen)
+            mon, _ = self._screen(n)
+            at, to = self._to_pixels(m["x"], m["y"], n), None
+            if m.get("to_x") is not None and m.get("to_y") is not None:
+                to = self._to_pixels(m["to_x"], m["to_y"], n)
+            elif m["kind"] in ("line", "box"):
+                raise ValueError(f"A {m['kind']} needs to_x and to_y.")
+            if m["kind"] == "arrow" and m.get("from_x") is not None and m.get("from_y") is not None:
+                to = self._to_pixels(m["from_x"], m["from_y"], n)
+            if m["kind"] == "step":
+                step = int(m.get("number") or step + 1)
+                if not 1 <= step <= 99:
+                    raise ValueError("Step numbers go from 1 to 99.")
+            out.append({"kind": m["kind"], "at": at, "to": to, "number": step, "label": str(m.get("label") or "")[:60],
+                        "screen": (mon["left"], mon["top"], mon["left"] + mon["width"], mon["top"] + mon["height"]),
+                        "k": win.scale_of(mon)})
+        seconds = max(2, min(60, float(seconds)))
+        self._check(epoch)
+        self.ui.post("marks", (out, seconds))
+        return {"ok": True, "text": f"Shown for {seconds:g} seconds. The marks also go away when you click, type or scroll, and "
+                                    "they never appear in your screenshots."}
 
     def do_open_url(self, epoch, url, screen=1):
         if not url.lower().startswith(("https://", "http://")):

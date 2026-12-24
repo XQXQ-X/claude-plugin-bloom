@@ -1,6 +1,7 @@
 """Claude: runs the Claude Code program in the background, on the user's own Claude sign-in and usage."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -19,7 +20,8 @@ APP = HOME / "app"                    # settings, usage and logs
 DEFAULTS = {"model": models.newest("opus"), "effort": "low", "hotkey": "ctrl+shift+space", "cursor_speed": 1.0,
             "talk_key": "right alt" if MAC else "right ctrl",  # held down to talk; "" turns that off
             "microphone": None,   # a name, or None to use whichever one hears you
-            "send_after": 2.0}    # seconds to check what was heard before it is sent; 0 waits for you
+            "send_after": 2.0,    # seconds to check what was heard before it is sent; 0 waits for you
+            "minimised": False}   # whether Bloom was a small flower when it was last used
 
 PROMPT = """You are Claude, working inside Bloom, a small Windows app that gives you your own cursor on the \
 user's screen. You see the screen with the screenshot tool and act with the click, type, press, scroll and drag \
@@ -31,6 +33,9 @@ unless you need to wait for something. Coordinates are pixels in the latest scre
 - Prefer the keyboard and open_url when they are quicker. To open an app: press "win", type its name, press "enter".
 - Check in the screenshot that each step worked before the next one. If something fails twice, try another way or ask.
 - To show the user where something is without clicking, use point.
+- When they want to do it themselves and need to know where to go, use guide to draw on their screen: an arrow or a box for one \
+thing, numbered steps for several, each with a short label. Put step markers just beside a button, not over its words. The marks \
+clear themselves, so say in a caption what to do, and look again before you draw the next ones.
 
 Speech
 - Messages that start with [spoken] were said aloud and written down by a speech recogniser, so words may be wrong, \
@@ -101,6 +106,13 @@ def find_claude():
     return next((str(p) for p in spots if p.exists()), None)
 
 
+def read_usage(text):
+    """What Claude Code's /usage says, as [(what, percent left, when it starts again)]. The first is the current session."""
+    found = re.findall(r"^Current (session|week[^:\n]*): (\d+(?:\.\d+)?)% used(?:.*?resets ([^(\n]+))?", text, re.M)
+    return [(what.replace(" (all models)", ""), max(0, min(100, round(100 - float(used)))), when.strip())
+            for what, used, when in found]
+
+
 def clean_env():
     """Leave out settings of a Claude session that may have launched Bloom, so it uses its own sign-in."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
@@ -149,6 +161,16 @@ class Brain:
             return subprocess.Popen([self.exe, "auth", "login"], env=clean_env(), stdin=subprocess.PIPE)
         return subprocess.Popen([self.exe, "auth", "login"], env=clean_env(), creationflags=0x10)
 
+    def usage_left(self):
+        """Asks Claude Code how much of the plan is left. That uses no tokens. [] if it can't say."""
+        try:
+            out = subprocess.run([self.exe, "-p", "/usage", "--output-format", "json", "--no-session-persistence"],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", env=clean_env(),
+                                 cwd=FILES, stdin=subprocess.DEVNULL, timeout=60, **HIDDEN)
+            return read_usage(str(json.loads(out.stdout)["result"]))
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return []
+
     # -- conversation
     def command(self):
         mcp = APP / "mcp.json"
@@ -168,8 +190,10 @@ class Brain:
             cmd += ["--resume", self.session]
         return cmd
 
-    def send(self, text, spoken=False):
+    def send(self, text, spoken=False, wanted=lambda: True):
         with self.lock:
+            if not wanted():
+                return  # stopped before it got this far
             if self.stale and not self.busy:
                 self.stop()  # the next start picks up the same conversation
             if not self.proc or self.proc.poll() is not None:
