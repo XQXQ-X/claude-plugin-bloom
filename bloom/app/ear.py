@@ -98,16 +98,16 @@ class Writer(threading.Thread):
         return sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(MODEL / "encoder.int8.onnx"), decoder=str(MODEL / "decoder.int8.onnx"),
             joiner=str(MODEL / "joiner.int8.onnx"), tokens=str(MODEL / "tokens.txt"),
-            num_threads=4, model_type="nemo_transducer")
+            num_threads=max(2, min(8, (os.cpu_count() or 4) // 2)), model_type="nemo_transducer")
 
     def run(self):
         engine = None
         self.jobs.put(None)  # load straight away, so that the first words don't wait
         while True:
             try:
-                job = self.jobs.get(timeout=600)
+                job = self.jobs.get(timeout=3600)
             except queue.Empty:
-                engine = None  # unused for ten minutes: give the memory back
+                engine = None  # unused for an hour: give the memory back
                 gc.collect()
                 job = self.jobs.get()
             try:
@@ -168,8 +168,8 @@ def patience(text):
     """Seconds of silence that mean the person is done."""
     words = re.findall(r"[\w']+", text.lower())
     if not words or words[-1] in DANGLING:
-        return 2.0
-    return 1.2 if len(words) < 3 else 0.9
+        return 1.6
+    return 1.0 if len(words) < 3 else 0.7
 
 
 class Ear:
@@ -199,6 +199,7 @@ class Ear:
         self.close()
         self.clear()
         self.hold = hold
+        self.writer.jobs.put(None)  # wakes the engine if it was put away, while the person starts talking
         mics = microphones()
         self.emit("mics", [n for _, n in mics])
         names = [n for _, n in mics]
@@ -320,14 +321,14 @@ class Ear:
             now = self.segments[-1]
         if not self.busy:
             late = next((s for s in self.segments if s.closed and s.covered < s.end), None)
-            gap = max(0.35, 0.8 * self.writer.cost) * SECOND
+            gap = max(0.25, 0.5 * self.writer.cost) * SECOND
             # Soft words may not stand out from the room, so keep checking for a while whatever the volume. But when
-            # it goes quiet, wait half a second: that check then covers the silence that ends the sentence.
+            # it goes quiet, wait a moment: that check then covers the silence that ends the sentence.
             maybe = self.voice_at > now.asked or self.speaking or \
                 (self.paused() and self.clock - self.paused_at < 3 * SECOND)
-            settled = quiet < 0.2 or quiet >= 0.55
+            settled = quiet < 0.2 or quiet >= 0.4
             talking = maybe and settled and now.end - now.asked >= gap
-            ended = quiet >= 0.55 and self.voice_at > now.start and now.asked < self.voice_at + 0.5 * SECOND
+            ended = quiet >= 0.4 and self.voice_at > now.start and now.asked < self.voice_at + 0.35 * SECOND
             if late or (not now.closed and (talking or ended)):
                 job = late or now
                 job.asked = job.end
@@ -338,6 +339,8 @@ class Ear:
                 self.done()
         elif self.speaking:
             wait, wordless = patience(self.text()), (now.covered - now.last_word) / SECOND
+            if self.voice_at <= now.start:
+                wordless = quiet  # nothing at all was said since the last piece ended, so there is nothing to write down
             # done when it has been quiet and no late words turned up, or, in a noisy room, when there are no more words
             if (quiet >= wait and wordless >= min(wait - 0.3, 1.5)) or wordless >= wait:
                 self.speaking = self.held = False
@@ -355,7 +358,7 @@ class Ear:
             cut = size - 2 * SECOND
             now.blocks = now.blocks[cut:]
             now.start += cut
-        elif size > 24 * SECOND:
+        elif size > 10 * SECOND:
             # long speech: cut it at its quietest moment, so that each piece stays quick to write down
             loud = [float(np.mean(b * b)) for b in now.blocks[-6 * SECOND:-SECOND]]
             smooth = np.convolve(loud, np.ones(9) / 9, "same")
@@ -364,7 +367,7 @@ class Ear:
             now.blocks = now.blocks[:cut]
             now.closed, now.covered = True, now.start  # write the first piece once more, by itself
             self.segments.append(after)
-        elif size > 10 * SECOND and now.text[-1:] in tuple(".?!") and now.covered >= self.voice_at + 0.4 * SECOND:
+        elif size > 7 * SECOND and now.text[-1:] in tuple(".?!") and now.covered >= self.voice_at + 0.4 * SECOND:
             # the end of a sentence: start a new piece
             now.closed = True
             now.covered = now.end
@@ -443,10 +446,8 @@ def main():
     if not ready():
         emit("error", "The speech engine isn't downloaded yet. Run setup_voice.py once.")
         return
-    if MAC:  # everything else goes first
-        os.nice(5)
-    else:
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)
+    if not MAC:  # as important as other apps, so that the words come quickly
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x20)
     ear = Ear(emit)
     threading.Thread(target=listen_for_orders, daemon=True).start()
     emit("mics", [n for _, n in microphones()])

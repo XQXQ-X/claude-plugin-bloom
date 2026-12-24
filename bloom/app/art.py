@@ -12,13 +12,15 @@ from system import MAC, win
 
 S = win.scale()                     # display scaling
 
-CREAM = (255, 247, 239)
-CREAM_DEEP = (252, 232, 216)
-INK = (58, 23, 12)
-MUTED = (143, 94, 74)
+CREAM = (253, 251, 248)             # porcelain: the bar and its cards
+CREAM_DEEP = (243, 238, 232)
+HAIR = (222, 211, 200)              # the fine line around things
+INK = (44, 32, 27)                  # espresso: words, icons and the main buttons
+MUTED = (132, 116, 106)
 EMBER = (243, 72, 20)
 AMBER = (255, 180, 92)
-NIGHT = (43, 17, 9)
+NIGHT = (30, 21, 17)
+GLOW = (255, 138, 60)               # where Bloom's orange ends
 
 FLOWER = Image.open(Path(__file__).parent / "assets" / "bloom.webp").convert("RGBA")
 FLOWER = FLOWER.crop(FLOWER.getchannel("A").point(lambda a: 255 if a > 40 else 0).getbbox())
@@ -198,12 +200,12 @@ def _pointer():
         return m.resize((n, n), Image.LANCZOS)
 
     img = Image.new("RGBA", (n, n))
-    outer, inner = shape(10), shape(5.4)
-    shadow(img, outer, 9, 6, 0.40)
+    outer, inner = shape(8.6), shape(5)
+    shadow(img, outer, 9, 6, 0.32)
     paint(img, outer, CREAM)
     side = px(80)
-    fill = Image.new("RGBA", (n, n), (*AMBER, 255))
-    fill.paste(gradient((side, side), EMBER, AMBER, 1.0), (px(TIP) * 2 - 4, px(TIP) * 2 - 4))
+    fill = Image.new("RGBA", (n, n), (*GLOW, 255))
+    fill.paste(gradient((side, side), EMBER, GLOW, 1.0), (px(TIP) * 2 - 4, px(TIP) * 2 - 4))
     fill.putalpha(inner)
     img.alpha_composite(fill)
     return img.filter(SOFT)
@@ -228,33 +230,40 @@ def _placed(big, about, at, turn, stretch=(0.0, 0.0), size=1.0):
 @functools.cache
 def _hanging_flower():
     big = Image.new("RGBA", (px(38) * 2,) * 2)
-    big.alpha_composite(_flower_big(34), (px(38) - px(34),) * 2)
+    big.alpha_composite(_flower_big(30), (px(38) - px(30),) * 2)
     return big.filter(SOFT)
 
 
-DOTS = 12                   # steps in one round of the typing icon
+DOTS = 24                   # steps in one round of the typing icon
 
 
 @functools.lru_cache(DOTS)
 def _typing(step):
-    """The typing icon on a small disc, twice as large as it is shown: a text cursor, and three dots that light up in turn."""
-    k, wide = S * 2, 38
-    n = math.ceil((wide + 12) * k)
+    """The typing icon, twice as large as it is shown: on a small dark disc, a pen that writes a line of ink."""
+    k, wide = S * 2, 36
+    n = math.ceil((wide + 14) * k)
     c, r = n / 2, wide / 2 * k
     img = Image.new("RGBA", (n, n))
-    side = math.ceil(r * 2) + 1
-    shadow(img, rounded(r * 2, r * 2, r), 5, 3, 0.35, (round(c - r),) * 2)
-    pill(img, (c - r, c - r, c + r, c + r), r, gradient((side, side), EMBER, AMBER))
-    r -= 2.2 * k
-    pill(img, (c - r, c - r, c + r, c + r), r, CREAM)
-    size = round(23 * k)
-    at = (round(c - size / 2),) * 2
-    beam, *dots = icons.parts("typing", size)
-    paint(img, beam, INK, at=at)
-    for i, dot in enumerate(dots):
-        ago = (step / DOTS * 4 - i) % 4   # one dot after another, then a short rest
-        paint(img, dot, EMBER, 1.0 if ago < 1 else max(0.28, 1 - (ago - 1) * 0.6), at)
+    shadow(img, rounded(r * 2, r * 2, r), 6, 3, 0.30, (round(c - r),) * 2)
+    pill(img, (c - r, c - r, c + r, c + r), r, (92, 74, 64))
+    r -= k
+    pill(img, (c - r, c - r, c + r, c + r), r, NIGHT)
+    size, t = round(23 * k), step / DOTS
+    pen, ink = icons.parts("typing", size)
+    x, y = round(c - size / 2), round(c - size / 2)
+    # the line runs from left to right in the first three quarters, stays a moment and fades
+    grown, fade = min(1.0, t / 0.72), 1 - max(0.0, (t - 0.86) / 0.14)
+    left, right = size * INKED[0] / icons.GRID, size * INKED[1] / icons.GRID
+    tip = left + (right - left) * (1 - (1 - grown) ** 1.6)
+    ink = ink.copy()
+    ink.paste(0, (round(tip), 0, size, size))
+    paint(img, ink, GLOW, fade, (x, y))
+    sway = (tip - right) * 0.42 * fade + size * 0.02 * math.sin(t * math.tau * 5) * (grown < 1)
+    paint(img, pen, CREAM, at=(round(x + sway + size * 0.09), y))
     return img.filter(SOFT)
+
+
+INKED = 4, 20               # from where to where the line runs in typing.svg
 
 
 def cursor(turn=0.0, load=None, press=0.0, ripple=None, stretch=(0.0, 0.0), offset=(0.0, 0.0), typing=None):
@@ -289,8 +298,18 @@ def cursor(turn=0.0, load=None, press=0.0, ripple=None, stretch=(0.0, 0.0), offs
 
 # ---------------------------------------------------------------- captions
 
-CAP_W, CAP_LINES, CAP_SIZE, LINE = 400, 3, 19, 27
-PAD_X, PAD_Y, CAP_M = 18, 12, 18
+CAP_LINES, CAP_M = 3, 18
+
+
+def _cap(size):
+    """For letters of this size: how wide the words may run, the height of a line, and the space beside and above them."""
+    return min(px(size * 20), round(win.main_width() * 0.7)), px(size * 1.42), px(size * 0.95), px(size * 0.6)
+
+
+def caption_room(size):
+    """The width and height of the largest caption."""
+    wide, line, pad_x, pad_y = _cap(size)
+    return wide + 2 * pad_x, CAP_LINES * line + 2 * pad_y
 
 
 def wrap(text, fnt, width):
@@ -306,41 +325,42 @@ def wrap(text, fnt, width):
     return lines
 
 
-def caption_layout(words):
-    f = font(CAP_SIZE)
-    lines = wrap(" ".join(words), f, px(CAP_W))
+def caption_layout(words, size):
+    f, (most, tall, pad_x, pad_y) = font(size, False), _cap(size)
+    lines = wrap(" ".join(words), f, most)
     first = sum(len(line) for line in lines[:-CAP_LINES])
     lines = lines[-CAP_LINES:]
     wide = max((line[-1][1] + f.getlength(line[-1][0]) for line in lines if line), default=0)
-    return lines, first, (min(px(CAP_W), wide) + 2 * px(PAD_X), len(lines) * px(LINE) + 2 * px(PAD_Y))
+    return lines, first, (min(most, wide) + 2 * pad_x, len(lines) * tall + 2 * pad_y)
 
 
 @functools.lru_cache(200)
 def _caption_box(wd, h):
-    m, r = px(CAP_M), min(px(20), h // 2)
+    m, r = px(CAP_M), min(px(22), h // 2)
     img = Image.new("RGBA", (wd + 2 * m, h + 2 * m))
-    shadow(img, rounded(wd, h, r), 9, 4, 0.34, (m, m))
-    pill(img, (m, m, m + wd, m + h), r, (118, 74, 42), 0.95)
+    shadow(img, rounded(wd, h, r), 9, 5, 0.28, (m, m))
+    pill(img, (m, m, m + wd, m + h), r, (92, 74, 64))
     # clear the middle first so that the rim doesn't show through
     e = max(1, px(1))
     pill(img, (m + e, m + e, m + wd - e, m + h - e), r - e, NIGHT)
     return img
 
 
-def caption(lines, first, ages, box):
-    """ages: seconds since each word appeared. New words glow amber, then settle to cream."""
+def caption(lines, first, ages, box, size):
+    """ages: seconds since each word appeared. New words are a little warmer, then settle."""
     img = _caption_box(round(box[0]), round(box[1])).copy()
     layer = Image.new("RGBA", img.size, (*CREAM, 0))
     d = ImageDraw.Draw(layer)
-    f, i, m = font(CAP_SIZE), first, px(CAP_M)
+    f, i, m = font(size, False), first, px(CAP_M)
+    _, tall, pad_x, pad_y = _cap(size)
     for row, line in enumerate(lines):
         for word, x in line:
             age = ages[i] if i < len(ages) else 1
             i += 1
             a = max(0.0, min(1.0, age / 0.16))
             warm = max(0.0, 1 - age / 0.7)
-            color = tuple(round(c + (o - c) * warm) for c, o in zip(CREAM, AMBER))
-            d.text((m + px(PAD_X) + x, m + px(PAD_Y) + row * px(LINE) + (1 - a) * 5 * S - S),
+            color = tuple(round(c + (o - c) * warm) for c, o in zip(CREAM, (255, 206, 160)))
+            d.text((m + pad_x + x, m + pad_y + row * tall + (1 - a) * 4 * S - S),
                    word, font=f, fill=(*color, int(255 * a)))
     # keep the words inside the box while it is still growing
     clip = Image.new("L", img.size)
@@ -352,6 +372,7 @@ def caption(lines, first, ages, box):
 
 # ---------------------------------------------------------------- bar
 
+FACE = 38                  # the flower on the bar
 METER_W = 28               # the usage ring beside the microphone
 BAR_W, BAR_H, BAR_M = 712 + METER_W + 10, 60, 26
 END = BAR_W - 32           # the round button ends here; after it comes the one that minimises
@@ -368,7 +389,7 @@ def icon(img, name, cx, cy, color, size=20):
     paint(img, icons.mask(name, n), color, at=(round(cx - n / 2), round(cy - n / 2)))
 
 
-OVER, DOWN = (248, 220, 200), (243, 200, 174)   # behind a button that is pointed at, and one that is held down
+OVER, DOWN = (243, 238, 232), (232, 224, 215)   # behind a button that is pointed at, and one that is held down
 
 
 def _disc(img, cx, cy, r, color, opacity=1.0):
@@ -379,24 +400,29 @@ def _disc(img, cx, cy, r, color, opacity=1.0):
 def _base():
     img = Image.new("RGBA", WINDOW)
     m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
-    shadow(img, rounded(wd, h, h / 2), 12, 7, 0.30, (m, m))
-    pill(img, (m, m, m + wd, m + h), h / 2, gradient((wd + 1, h + 1), EMBER, AMBER))
-    e = max(1, px(1.6))
+    body = rounded(wd, h, h / 2)
+    shadow(img, body, 11, 7, 0.20, (m, m))
+    shadow(img, body, 2, 1, 0.14, (m, m))
+    pill(img, (m, m, m + wd, m + h), h / 2, HAIR)
+    e = max(1, px(1))
     pill(img, (m + e, m + e, m + wd - e, m + h - e), h / 2 - e, CREAM)
-    img.alpha_composite(flower(42), (m + px(11), m + h // 2 - px(21)))
+    img.alpha_composite(flower(FACE), (m + px(32 - FACE / 2), m + h // 2 - px(FACE / 2)))
     return img
 
 
 @functools.cache
 def _send_fill(hover):
-    return gradient((px(40) + 1,) * 2, (222, 56, 8) if hover else EMBER, (255, 122, 48))
+    return gradient((px(40) + 1,) * 2, EMBER, (255, 122, 48)) if hover else gradient((px(40) + 1,) * 2, (66, 49, 42), INK)
 
 
 def _panel(h):
     m, wd = px(BAR_M), px(CARD_W)
     img = Image.new("RGBA", (wd + 2 * m, h + 2 * m))
-    shadow(img, rounded(wd, h, px(20)), 10, 5, 0.26, (m, m))
-    pill(img, (m, m, m + wd, m + h), px(20), CREAM)
+    body, e = rounded(wd, h, px(20)), max(1, px(1))
+    shadow(img, body, 10, 6, 0.18, (m, m))
+    shadow(img, body, 2, 1, 0.12, (m, m))
+    pill(img, (m, m, m + wd, m + h), px(20), HAIR)
+    pill(img, (m + e, m + e, m + wd - e, m + h - e), px(20) - e, CREAM)
     return img
 
 
@@ -407,8 +433,8 @@ def _buttons(img, names, y, hover):
     for i, name in enumerate(reversed(names)):
         b = (right - round(f.getlength(name)) - px(36), y, right, y + px(38))
         on = hover == name
-        pill(img, b, px(19), ((205, 52, 8) if on else (226, 66, 16)) if i == 0 else
-             ((248, 220, 200) if on else CREAM_DEEP))
+        pill(img, b, px(19), (EMBER if on else INK) if i == 0 else
+             (DOWN if on else CREAM_DEEP))
         d.text(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), name, font=f, anchor="mm",
                fill=(255, 255, 255) if i == 0 else INK)
         areas[name] = b
@@ -454,7 +480,7 @@ def _picker(model, effort, talk, choosing, problem, hover):
             box = (round(x0 + i * step) + px(3), y + px(3), round(x0 + (i + 1) * step) - px(3), y + px(35))
             on = value == chosen
             if on or hover == area:
-                pill(img, box, px(16), (226, 66, 16) if on else CREAM)
+                pill(img, box, px(16), INK if on else CREAM)
             d.text(((box[0] + box[2]) / 2, y + px(19)), shown, font=small, anchor="mm",
                    fill=(255, 255, 255) if on else INK)
             areas[area] = (box[0] - px(3), y, box[2] + px(3), y + px(38))
@@ -466,10 +492,10 @@ def _picker(model, effort, talk, choosing, problem, hover):
     d.text((m + px(20), y + px(19)), "Hold to talk", font=f, fill=INK, anchor="lm")
     box = areas["talk"] = (m + px(124), y, m + wd - px(16), y + px(38))
     if choosing:
-        pill(img, box, px(19), (226, 66, 16))
+        pill(img, box, px(19), INK)
         d.text(((box[0] + box[2]) / 2, y + px(19)), "Press the key you want", font=f, fill=(255, 255, 255), anchor="mm")
     else:
-        pill(img, box, px(19), (248, 220, 200) if hover == "talk" else CREAM_DEEP)
+        pill(img, box, px(19), DOWN if hover == "talk" else CREAM_DEEP)
         d.text((box[0] + px(18), y + px(19)), talk or "Off", font=f, fill=INK, anchor="lm")
         d.text((box[2] - px(18), y + px(19)), "Change", font=small, fill=(196, 52, 10), anchor="rm")
     note = problem or ("Esc keeps the old one. Delete turns this off." if choosing else
@@ -484,16 +510,16 @@ SPEECH_LINES = 5
 @functools.lru_cache(32)
 def _speech(text, note, buttons, hover):
     """What the microphone has heard so far."""
-    f = font(17)
+    f = font(19, False)
     lines = wrap(text, f, px(CARD_W - 44))
     more, lines = len(lines) > SPEECH_LINES, lines[-SPEECH_LINES:]
-    img = _panel(px(44) + len(lines) * px(24) + (px(52) if buttons else px(6)))
+    img = _panel(px(46) + len(lines) * px(27) + (px(52) if buttons else px(6)))
     d, x, y = ImageDraw.Draw(img), px(BAR_M + 22), px(BAR_M + 14)
     d.text((x, y), note, font=font(13), fill=MUTED)
     y += px(22)
     for i, line in enumerate(lines):
         d.text((x, y), ("\u2026 " if more and i == 0 else "") + " ".join(word for word, _ in line), font=f, fill=INK)
-        y += px(24)
+        y += px(27)
     return img, _buttons(img, buttons, y + px(8), hover)
 
 
@@ -504,16 +530,16 @@ def _countdown(img, box, name, left):
     """The main button fills up while Bloom waits to send."""
     b, f = box, font(15)
     mask = rounded(b[2] - b[0], b[3] - b[1], px(19))
-    paint(img, mask, (238, 150, 112), at=(b[0], b[1]))
+    paint(img, mask, (158, 143, 134), at=(b[0], b[1]))
     done = mask.copy()
     done.paste(0, (round((b[2] - b[0]) * (1 - left)), 0, *mask.size))
-    paint(img, done, (226, 66, 16), at=(b[0], b[1]))
+    paint(img, done, INK, at=(b[0], b[1]))
     ImageDraw.Draw(img).text(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), name, font=f, anchor="mm", fill=(255, 255, 255))
 
 
 @functools.cache
 def _wave_color(wd, h):
-    return gradient((wd, h), (222, 56, 8), AMBER, 0)
+    return gradient((wd, h), EMBER, GLOW, 0)
 
 
 def _wave(img, levels, shift):
@@ -534,7 +560,7 @@ def _wave(img, levels, shift):
     img.alpha_composite(layer, (left, top))
 
 
-TRACK, BLUE, NEARLY, RED = (202, 202, 202), (37, 125, 224), (240, 140, 0), (211, 38, 24)
+TRACK, BLUE, NEARLY, RED = (208, 204, 200), (37, 125, 224), (240, 140, 0), (211, 38, 24)
 NEAR, LOW = 80, 90         # percent used at which the ring changes colour
 
 
@@ -582,15 +608,18 @@ def _bar(action, hover, label, listening, press):
     if not listening:
         x1 = m + px(END - 124 - METER_W)
         box = (x1 - px(PICK_W), cy - px(17), x1, cy + px(17))
-        pill(img, box, px(17), DOWN if press == "picker" else OVER if hover == "picker" else CREAM_DEEP)
-        ImageDraw.Draw(img).text(((box[0] + box[2]) / 2 - px(8), cy), label, font=font(13), fill=INK, anchor="mm")
+        if hover == "picker":
+            pill(img, box, px(17), DOWN if press == "picker" else OVER)
+        ImageDraw.Draw(img).text(((box[0] + box[2]) / 2 - px(8), cy), label, font=font(14, False), fill=INK, anchor="mm")
         icon(img, "up" if press == "picker" else "down", box[2] - px(16), cy, INK if hover == "picker" else MUTED, 18)
         cx = m + px(END - 86)
         if hover == "mic":
             _disc(img, cx, cy, px(19), DOWN if press == "mic" else CREAM_DEEP)
-        icon(img, "mic", cx, cy, (196, 52, 10) if hover == "mic" else INK, 20 if press == "mic" else 22)
+        icon(img, "mic", cx, cy, INK, 21 if press == "mic" else 23)
+        x = x1 + px(5)      # a fine line between choosing a model and the rest
+        pill(img, (x, cy - px(11), x + max(1, px(1)), cy + px(11)), 0, HAIR)
     cx = m + px(END - 34)
-    _disc(img, cx, cy, px(18 if press == "send" else 20), _send_fill(hover == "send"))
+    _disc(img, cx, cy, px(17 if press == "send" else 19), _send_fill(hover == "send"))
     icon(img, action, cx, cy, (255, 255, 255), 20 if press == "send" else 22)
     cx = m + px(END + 6)
     if hover == "minimise":
@@ -619,8 +648,8 @@ def bar(action, hover, label, chip, card, opened, sound=None, left=None, working
         levels, shift, loud = sound
         _wave(img, levels, shift)
         cx = end - px(86)
-        _disc(img, cx, cy, (18 + 6 * loud) * S, AMBER, 0.55)
-        _disc(img, cx, cy, px(16 if press == "mic" else 18), (96, 44, 26) if hover == "mic" else NIGHT)
+        _disc(img, cx, cy, (18 + 6 * loud) * S, AMBER, 0.45)
+        _disc(img, cx, cy, px(16 if press == "mic" else 18), EMBER if hover == "mic" else INK)
         icon(img, "stop", cx, cy, (255, 255, 255), 20)
     else:
         areas = {"picker": (x1 - px(PICK_W), cy - px(19), x1, cy + px(19)), **areas}
@@ -641,7 +670,7 @@ def bar(action, hover, label, chip, card, opened, sound=None, left=None, working
                  "card": (x + m, y + m, x + panel.width - m, y + panel.height - m)}
         end = areas["card"][3]
     elif chip:
-        small = font(13)
+        small = font(13, False)
         room = px(LOADER_SMALL + 5) if working else 0
         tw = round(small.getlength(chip)) + px(28) + room
         x0 = (WINDOW[0] - tw) // 2
@@ -656,7 +685,7 @@ def bar(action, hover, label, chip, card, opened, sound=None, left=None, working
 
 # ---------------------------------------------------------------- minimised
 
-BLOB = 46                  # the flower
+BLOB = 44                  # the flower
 BLOB_Y = BAR_M + 10        # its middle, from the top of the window
 PILL_Y, PILL_H = BLOB_Y + 21, 26   # the pill tucks in just under it
 MINI = (px(440), px(150))  # the picture: the flower, the pill, and up to two lines under it
@@ -675,8 +704,8 @@ def _mini_pill(img, cx, label, stop, hover, press, used, wide, opacity=1.0):
     layer = img if opacity >= 1 else Image.new("RGBA", img.size)
     x0, y0, h = cx - round(wide) // 2, px(PILL_Y), px(PILL_H)
     x1, cy = x0 + round(wide), y0 + h / 2
-    shadow(layer, rounded(x1 - x0, h, h / 2), 5, 3, 0.30, (x0, y0))
-    pill(layer, (x0, y0, x1, y0 + h), h / 2, (240, 178, 140))
+    shadow(layer, rounded(x1 - x0, h, h / 2), 6, 3, 0.24, (x0, y0))
+    pill(layer, (x0, y0, x1, y0 + h), h / 2, HAIR)
     e = max(1, px(1))
     pill(layer, (x0 + e, y0 + e, x1 - e, y0 + h - e), h / 2 - e, CREAM)
     ring(layer, x0 + px(SPOT) / 2, cy, 14, used)
@@ -688,7 +717,7 @@ def _mini_pill(img, cx, label, stop, hover, press, used, wide, opacity=1.0):
         paint(layer, words, INK, at=(x0 + px(SPOT), y0))
     if stop:
         on, sx = hover == "stop", x1 - px(13)
-        _disc(layer, sx, cy, (8.2 if press == "stop" else 9.6 if on else 9) * S, (211, 38, 24) if on else NIGHT)
+        _disc(layer, sx, cy, (8.2 if press == "stop" else 9.6 if on else 9) * S, EMBER if on else INK)
         icon(layer, "stop", sx, cy, (255, 255, 255), 14)
         areas["stop"] = (x1 - px(28), y0 - px(2), x1 + px(3), y0 + h + px(4))
     if layer is not img:
@@ -707,8 +736,8 @@ def _blob(size, working):
     if working:
         r = px(size) / 2 - px(2)
         shadow(img, rounded(r * 2, r * 2, r), 5, 3, 0.32, (round(c - r),) * 2)
-        pill(img, (c - r, c - r, c + r, c + r), r, gradient((math.ceil(r * 2) + 1,) * 2, EMBER, AMBER))
-        r -= max(1, 1.6 * S)
+        pill(img, (c - r, c - r, c + r, c + r), r, HAIR)
+        r -= max(1, S)
         pill(img, (c - r, c - r, c + r, c + r), r, CREAM)
         return img
     shape = flower(size)
@@ -763,13 +792,13 @@ def mini(label, stop, hover, press, used, wide, load, loud, note):
     areas["flower"] = (cx - r, cy - r, cx + r, cy + r)
     end = px(PILL_Y + PILL_H)
     if note:
-        f = font(13)
+        f = font(14, False)
         lines = [tail(line, f, MINI[0] - px(40)) for line in note]
-        wd, h = round(max(f.getlength(line) for line in lines)) + px(26), px(20) * len(lines) + px(8)
+        wd, h = round(max(f.getlength(line) for line in lines)) + px(26), px(21) * len(lines) + px(9)
         x, y = (MINI[0] - wd) // 2, end + px(6)
         pill(img, (x, y, x + wd, y + h), px(14), NIGHT, 0.88)
         for i, line in enumerate(lines):
-            ImageDraw.Draw(img).text((cx, y + px(14) + i * px(20)), line, font=f, fill=CREAM, anchor="mm")
+            ImageDraw.Draw(img).text((cx, y + px(15) + i * px(21)), line, font=f, fill=CREAM, anchor="mm")
         end = y + h
     return img, areas, end
 
@@ -786,11 +815,6 @@ def content(img):
     return pic
 
 
-@functools.cache
-def _rim():
-    return gradient((128, 32), EMBER, AMBER)
-
-
 def morph(t, inside, used):
     """Between the bar (t = 0) and the small flower (t = 1). inside: what content() gave."""
     m, wd, h = px(BAR_M), px(BAR_W), px(BAR_H)
@@ -804,9 +828,9 @@ def morph(t, inside, used):
         _mini_pill(img, round(mid), "", False, None, None, used, px(SPOT), (t - 0.7) / 0.3)
     if solid > 0:
         body = rounded(w1, h1, h1 / 2)
-        quick_shadow(img, body, 12, 7, 0.30 * solid, (round(box[0]), round(box[1])))
-        pill(img, box, h1 / 2, _rim(), solid)
-        e = 1.6 * S
+        quick_shadow(img, body, 11, 7, 0.22 * solid, (round(box[0]), round(box[1])))
+        pill(img, box, h1 / 2, HAIR, solid)
+        e = max(1, px(1))
         pill(img, (box[0] + e, box[1] + e, box[2] - e, box[3] - e), h1 / 2 - e, CREAM, solid)
     shown = max(0.0, 1 - t / 0.35)
     if shown:
@@ -815,7 +839,7 @@ def morph(t, inside, used):
         part = inside.copy()
         part.putalpha(ImageChops.multiply(inside.getchannel("A"), mask).point(lambda a: int(a * shown)))
         img.alpha_composite(part, (m, m))
-    size = 42 + (BLOB - 42) * t + 3 * math.sin(math.pi * max(0.0, t - 0.6) / 0.4)   # a little spring as it lands
+    size = FACE + (BLOB - FACE) * t + 3 * math.sin(math.pi * max(0.0, t - 0.6) / 0.4)   # a little spring as it lands
     x = m + px(32) + (mid - m - px(32)) * t
     pic = flower(round(size))
     img.alpha_composite(pic, (round(x - pic.width / 2), round(cy - pic.height / 2)))

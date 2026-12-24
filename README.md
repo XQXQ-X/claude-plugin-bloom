@@ -138,6 +138,20 @@ Ask something like "show me where to change the wallpaper" and Bloom can draw on
 Clicks go straight through them. They clear themselves after a while, when Bloom clicks or types, when you press Esc, and when you
 ask for something else.
 
+## Captions
+
+Ask Bloom to change them, such as "make your captions bigger", "put the captions at the bottom" or "captions back beside the cursor".
+You can also right-click the bar and choose **Captions**. Bloom remembers it.
+
+## Using less of your plan
+
+Every step sends Claude the conversation so far, so long conversations cost the most. Bloom keeps them short by itself:
+
+- When a conversation gets heavy, the next message starts a fresh one with a written summary of what was said and done. Old
+  screenshots are left out, so Claude may look at something again.
+- Claude does several things in one step when it can, and gets no new picture when nothing on the screen has changed.
+- To save more, press the model button and choose **Low** effort. **New conversation** in the right-click menu helps too.
+
 ## Good to know
 
 Bloom lets Claude see your screen and use your mouse and keyboard. Close anything private first, and keep an eye on what it does. Press Esc twice to stop it.

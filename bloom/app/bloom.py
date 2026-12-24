@@ -37,9 +37,11 @@ TAIL = 0.2    # people let go a moment before their last word ends
 USAGE = 60, 300  # seconds between looks at how much usage is left: while Claude works, and otherwise
 TURN = 1.0    # seconds for the loading flower to go round once
 SHRINK = 0.34 # seconds between the bar and the small flower
+SIZES = {"small": 18, "medium": 23, "large": 30, "huge": 40}  # of the captions
+PLACES = ("cursor", "top", "bottom", "middle", "left", "right", "top left", "top right", "bottom left", "bottom right")
 HOLD = 0.45   # what Bloom is doing stays readable at least this long
 DOING = {"screenshot": "Looking", "click": "Clicking", "type": "Typing", "press": "Pressing keys", "scroll": "Scrolling",
-         "drag": "Dragging", "point": "Showing you", "guide": "Showing you", "open_url": "Opening a page",
+         "drag": "Dragging", "point": "Showing you", "guide": "Showing you", "captions": "Changing captions", "open_url": "Opening a page",
          "confirm": "Waiting for you"}
 
 
@@ -146,20 +148,41 @@ class Cursor:
 
 
 class Captions:
-    """Words appear one after another beside the cursor."""
+    """Words appear one after another, beside the cursor or wherever the user wants them."""
 
-    PACE = 0.085  # seconds between words
+    PACE = 0.06   # seconds between words
 
-    WIDE = px(art.CAP_W + 2 * art.PAD_X)
-    TALL = px(art.CAP_LINES * art.LINE + 2 * art.PAD_Y)
-
-    def __init__(self):
-        self.layer = win.Layer((self.WIDE + 2 * px(art.CAP_M) + 4, self.TALL + 2 * px(art.CAP_M) + 4))
-        self.last = None
+    def __init__(self, size, place):
+        self.layer = None
+        self.look(size, place)
         self.text, self.born = "", []
         self.box, self.alpha, self.at = None, 0.0, None
         self.next = self.end = 0.0
         self.live = False
+
+    def look(self, size, place):
+        """size: of the letters. place: one of PLACES, or the (x, y) of a spot in real pixels. The window is made anew to fit."""
+        if self.layer:
+            self.layer.close()
+        self.size, self.place = size, place
+        self.wide, self.tall = art.caption_room(size)
+        self.layer = win.Layer((self.wide + 2 * px(art.CAP_M) + 4, self.tall + 2 * px(art.CAP_M) + 4))
+        self.last = self.box = self.at = None
+
+    def spot(self, bounds, box, bar):
+        """Where the words' box belongs when it isn't beside the cursor. bar: Bloom's own place, which stays free."""
+        left, top, right, bottom = bounds
+        wd, h = box
+        edge = px(28)
+        if isinstance(self.place, str):
+            x = left + edge if "left" in self.place else right - edge - wd if "right" in self.place else (left + right - wd) / 2
+            y = top + edge if "top" in self.place else bottom - edge - px(44) - h if "bottom" in self.place else (top + bottom - h) / 2
+        else:
+            x, y = self.place[0] - wd / 2, self.place[1] - h / 2
+            x, y = max(left + px(8), min(x, right - wd - px(8))), max(top + px(8), min(y, bottom - h - px(8)))
+        if x < bar[2] and x + wd > bar[0] and y < bar[3] and y + h > bar[1]:
+            y = bar[3] + px(10)
+        return x, y
 
     def set(self, text, live=False):
         self.text, self.born, self.live = clean(text), [], live
@@ -172,7 +195,7 @@ class Captions:
     def showing(self):
         return time.monotonic() < self.end
 
-    def step(self, dt, tip, bounds):
+    def step(self, dt, tip, bounds, bar):
         now = time.monotonic()
         words = clean(self.text).split()
         # the last word may still be arriving
@@ -188,7 +211,7 @@ class Captions:
             self.layer.hide()
             self.box = self.at = self.last = None
             return
-        lines, first, goal = art.caption_layout(words[:len(self.born)])
+        lines, first, goal = art.caption_layout(words[:len(self.born)], self.size)
         if not self.box:
             self.box = goal
         else:
@@ -196,19 +219,23 @@ class Captions:
             self.box = tuple(g if abs(g - b) < 1.5 else b + (g - b) * k for b, g in zip(self.box, goal))
         # beside the cursor, on whichever side has room for the widest caption
         left, top, right, bottom = bounds
-        flip_x = tip[0] + px(72) + self.WIDE > right
-        flip_y = tip[1] + px(40) + self.TALL > bottom
         wd, h = self.layer.size
-        x = tip[0] - px(22) + px(art.CAP_M) - wd if flip_x else max(left, tip[0] + px(62) - px(art.CAP_M))
-        y = tip[1] - px(20) + px(art.CAP_M) - h if flip_y else max(top, tip[1] + px(30) - px(art.CAP_M))
+        beside = self.place == "cursor"
+        flip_x = beside and tip[0] + px(72) + self.wide > right
+        flip_y = beside and tip[1] + px(40) + self.tall > bottom
+        if beside:
+            x = tip[0] - px(22) + px(art.CAP_M) - wd if flip_x else max(left, tip[0] + px(62) - px(art.CAP_M))
+            y = tip[1] - px(20) + px(art.CAP_M) - h if flip_y else max(top, tip[1] + px(30) - px(art.CAP_M))
+        else:
+            x, y = (v - px(art.CAP_M) for v in self.spot(bounds, self.box, bar))
         k = min(1, dt * 14)
-        self.at = (x, y) if not self.at else tuple(a + (g - a) * k for a, g in zip(self.at, (x, y)))
+        self.at = (x, y) if not self.at or not beside else tuple(a + (g - a) * k for a, g in zip(self.at, (x, y)))
         self.layer.move(*self.at)
         # redraw only while a word is still settling or the box is changing size
         key = (len(self.born), first, tuple(map(round, self.box)), flip_x, flip_y, id(self.born))
         if key != self.last or now - self.born[-1] < 0.8:
             self.last = key
-            img = art.caption(lines, first, [now - b for b in self.born], self.box)
+            img = art.caption(lines, first, [now - b for b in self.born], self.box, self.size)
             self.layer.picture(img, wd - img.width if flip_x else 0, h - img.height if flip_y else 0)
         self.layer.fade(self.alpha)
 
@@ -223,7 +250,10 @@ class Bloom:
         self.settings = brain_mod.setup_folder()
         self.inbox = queue.SimpleQueue()
         self.brain = brain_mod.Brain(self.settings, lambda kind, value: self.post("brain", (kind, value)))
-        self.cursor, self.captions = Cursor(), Captions()
+        place = self.settings["caption_place"]
+        self.cursor = Cursor()
+        self.captions = Captions(max(14, min(48, self.settings["caption_size"])),
+                                 place if place in PLACES or isinstance(place, list) and len(place) == 2 else "cursor")
         self.bar = win.Layer(art.WINDOW)
         self.bar_shown = not self.settings["minimised"]  # or only the small flower
         self.morph = 0.0 if self.bar_shown else 1.0      # 0 is the bar, 1 the small flower, and in between it is changing
@@ -274,6 +304,7 @@ class Bloom:
         self.queued = None
         self.drag = None
         self.prev_window = self.last_front = None
+        self.focus_try = 0      # a newer wish for the keyboard, or giving it away, ends an older one
         self.esc_down, self.esc_at = False, 0.0
         self.last_frame = time.monotonic()
 
@@ -283,9 +314,9 @@ class Bloom:
         self.root.attributes("-topmost", True, "-alpha", 0.999)  # see-through, so that it can also be hidden
         self.root.configure(bg=hexcolor(art.CREAM))
         self.entry = tk.Entry(self.root, bd=0, highlightthickness=0, relief="flat",
-                              font=("Segoe UI", -px(17)), bg=hexcolor(art.CREAM),
+                              font=("Segoe UI", -px(18)), bg=hexcolor(art.CREAM),
                               fg=hexcolor(art.MUTED), insertbackground=hexcolor(art.EMBER),
-                              selectbackground=hexcolor(art.AMBER), selectforeground=hexcolor(art.INK),
+                              selectbackground=hexcolor((255, 214, 178)), selectforeground=hexcolor(art.INK),
                               insertwidth=max(2, px(2)))
         self.entry.pack(fill="both", expand=True)
         self.entry.insert(0, PLACEHOLDER)
@@ -329,11 +360,13 @@ class Bloom:
         self.menu.add_command(label="Open Bloom's folder", command=lambda: win.open_path(brain_mod.HOME))
         self.menu.add_command(label="Push-to-talk key", command=self.choose_key)
         self.menu.add_command(label="Minimise", command=self.toggle_bar)
+        self.cap_menu, self.cap_size, self.cap_place = tk.Menu(self.menu, tearoff=0), tk.StringVar(), tk.StringVar()
+        self.menu.add_cascade(label="Captions", menu=self.cap_menu)
         self.menu.add_separator()
         self.menu.add_command(label="Quit Bloom", command=self.quit)
 
         # draw one of everything now, so that the first real one isn't slow
-        art.caption(*art.caption_layout(["Hi"])[:2], [1], (px(200), px(60)))
+        art.caption(*art.caption_layout(["Hi"], self.captions.size)[:2], [1], (px(200), px(60)), self.captions.size)
         art.cursor(10)
         self.hands = Hands(self)
         self.server = serve(self.hands)
@@ -363,6 +396,24 @@ class Bloom:
         self.post("ask", answer)
         return answer
 
+    def change_captions(self, size=None, place=None):
+        """size: a name in SIZES, "bigger" or "smaller". place: one of PLACES, or an (x, y). Returns what they are like now."""
+        now = self.settings["caption_size"]
+        if size in ("bigger", "smaller"):
+            now = max(14, min(48, round(now * (1.25 if size == "bigger" else 0.8))))
+        elif size is not None:
+            if size not in SIZES:
+                raise ValueError(f"size must be bigger, smaller or one of {', '.join(SIZES)}.")
+            now = SIZES[size]
+        if isinstance(place, str) and place not in PLACES:
+            raise ValueError(f"place must be one of {', '.join(PLACES)}.")
+        where = self.settings["caption_place"] if place is None else place if isinstance(place, str) else list(place)
+        self.brain.choose("caption_size", now)
+        self.brain.choose("caption_place", where)
+        self.post("look", (now, where))
+        return (f"Captions are now size {now} (small is 18, medium 23, large 30, huge 40; it goes from 14 to 48), "
+                + ("beside the cursor." if where == "cursor" else f"at the {where} of the screen." if isinstance(where, str) else "at that spot."))
+
     @contextlib.contextmanager
     def out_of_the_way(self, x, y):
         """If the bar covers the spot Claude wants to click, let the click through to what is behind."""
@@ -377,6 +428,7 @@ class Bloom:
 
     def give_focus_back(self):
         """Claude's typing must land in the user's app, never in Bloom's own box."""
+        self.focus_try += 1
         if win.front() == self.entry_hwnd:
             if self.prev_window:
                 win.bring_front(self.prev_window)
@@ -385,9 +437,20 @@ class Bloom:
                 raise RuntimeError("No app has the keyboard focus. Click where the text should go first.")
 
     # -- the text box
-    def focus(self):
+    def focus(self, tries=6):
+        """Puts the keyboard in the text box, and makes sure that it got there."""
+        if tries == 6:
+            self.focus_try += 1
         self.root.focus_force()
         self.entry.focus_set()
+        mine = self.focus_try
+
+        def look():
+            if mine == self.focus_try and self.bar_shown and win.front() != self.entry_hwnd:
+                win.bring_front(self.entry_hwnd)
+                self.focus(tries - 1)
+        if tries:
+            self.root.after(30, look)
 
     def _focus_in(self, _):
         if self.empty:
@@ -424,6 +487,7 @@ class Bloom:
     def start_listening(self, solo=False):
         """solo: with the push-to-talk key. A draft in the box then stays where it is."""
         self.solo = solo
+        self.warm()
         self.mic, self.mic_at = "starting", time.monotonic()
         self.before, self.said, self.send_at = self.typed(), "", None
         self.after, self.deaf, self.mic_name = "edit", False, ""
@@ -625,6 +689,23 @@ class Bloom:
         for title, value in [("Automatic: whichever hears you", ""), *((m, m) for m in self.mics)]:
             self.mic_menu.add_radiobutton(label=title, value=value, variable=self.mic_choice, command=self.choose_mic)
 
+    def fill_cap_menu(self):
+        self.cap_menu.delete(0, "end")
+        size, place = self.settings["caption_size"], self.settings["caption_place"]
+        self.cap_size.set(next((n for n, s in SIZES.items() if s == size), ""))
+        self.cap_place.set(place if isinstance(place, str) else "")
+        for name in SIZES:
+            self.cap_menu.add_radiobutton(label=name.capitalize(), value=name, variable=self.cap_size,
+                                          command=lambda n=name: self.preview_captions(size=n))
+        self.cap_menu.add_separator()
+        for name in PLACES:
+            self.cap_menu.add_radiobutton(label="Beside the cursor" if name == "cursor" else name.capitalize(), value=name,
+                                          variable=self.cap_place, command=lambda n=name: self.preview_captions(place=n))
+
+    def preview_captions(self, **what):
+        self.change_captions(**what)
+        self.post("caption", "Captions look like this now.")
+
     def open_transcript(self):
         if self.brain.chat and self.brain.chat.exists():
             win.open_path(self.brain.chat)
@@ -653,6 +734,7 @@ class Bloom:
             self.focus()
             return
         self.picking = False
+        self.focus_try += 1
         if win.front() == self.entry_hwnd and self.prev_window:
             self.write("")
             win.bring_front(self.prev_window)
@@ -674,12 +756,20 @@ class Bloom:
     def _send(self, text, spoken):
         try:
             epoch = self.hands.epoch
+            self.hands.shown.clear()  # Claude may start afresh, without the pictures it has seen
             self.brain.send(text, spoken, lambda: epoch == self.hands.epoch)
         except OSError as e:
             self.brain.busy = False
             self.post("brain", ("error", f"Claude couldn't start: {e}"))
         finally:
             self.post("sent")
+
+    def warm(self):
+        """Has Claude ready and waiting, in the background."""
+        def start():
+            with contextlib.suppress(OSError):  # if it can't start, the next message says why
+                self.brain.warm()
+        threading.Thread(target=start, daemon=True).start()
 
     def stop_all(self):
         """The stop button on the pill: whatever is going on, it ends."""
@@ -696,6 +786,7 @@ class Bloom:
         self.cursor.halt()
         self.brain.stop()
         self.captions.set("Stopped.")
+        self.warm()
 
     def new_chat(self):
         self.hands.epoch += 1
@@ -726,6 +817,7 @@ class Bloom:
 
     def minimise(self, remember=True):
         """Shrinks to a small flower, which shows what Bloom is doing. Everything keeps working."""
+        self.focus_try += 1
         if self.bar_shown:
             self.bar_shown = False
             self.inside = self.face()
@@ -760,6 +852,7 @@ class Bloom:
 
     def fill_menus(self):
         self.fill_mic_menu()
+        self.fill_cap_menu()
         self.menu.entryconfigure(4, label="Push-to-talk key: " + (keys.label(self.hold.combo) or "off"))
         self.menu.entryconfigure(5, label="Minimise" if self.bar_shown else "Open Bloom")
 
@@ -866,6 +959,10 @@ class Bloom:
             self.cursor.pos = v
         elif kind == "ripple":
             self.cursor.ripple_at = time.monotonic()
+        elif kind == "look":
+            self.captions.look(*v)
+            self.own[2] = self.captions.layer.hwnd
+            self.hwnds = self.own + self.marks.windows()
         elif kind == "caption":
             self.ensure_cursor()
             self.captions.set(v)
@@ -900,6 +997,8 @@ class Bloom:
             {"show": self.show_bar, "minimise": self.minimise, "quit": self.quit}[v]()
         elif kind == "signed_in":
             self.signed_in = v
+            if v and not self.queued:
+                self.warm()
             if not v and self.queued and not self.bar_shown:
                 self.show_bar(remember=False)  # they are waiting for an answer, and this needs them
             if v:
@@ -929,6 +1028,7 @@ class Bloom:
             elif event == "done":
                 self.captions.live = False
                 self.usage_due = True
+                self.warm()
 
     def mouse(self, msg, x, y):
         hit = next((n for n, (a, b, c, d) in self.areas.items() if a <= x < c and b <= y < d), None)
@@ -980,6 +1080,8 @@ class Bloom:
                 self.answer.done.set()
             elif hit == "flower":
                 self.start_drag()
+            elif hit == "bar" and self.mic == "off":
+                self.focus()
         elif msg == 0x202 and self.drag:
             self.end_drag()
         elif msg == 0x200 and self.drag:
@@ -1046,19 +1148,17 @@ class Bloom:
     def chip(self):
         if self.hover == "usage":
             return "  \u00b7  ".join(self.usage_lines())
-        n = self.brain.tokens
-        used = f"{n / 1000:.1f}k tokens used" if n else ""
         if self.load is not None:
-            return "Working  ·  press Esc twice to stop" + (f"  ·  {used}" if used else "")
+            return "Working  ·  press Esc twice to stop"
         limit = self.usage_tightest()
         if limit and 100 - limit[1] >= art.LOW:
             return f"Only {limit[1]}% of this {limit[0]} left" + (f", resets {limit[2]}" if limit[2] else "")
-        if used:
-            return used
-        tips = [f"Hold {keys.label(self.hold.combo)} to talk"] if self.hold.combo else []
-        if getattr(self, "hotkey_ok", False):
-            tips.append(f"{keys.label(self.settings['hotkey'])} minimises Bloom")
-        return "  ·  ".join(tips)
+        # otherwise the space under the bar stays empty, until a button is pointed at
+        if self.hover == "mic":
+            return "Talk" + (f"  ·  or hold {keys.label(self.hold.combo)} in any app" if self.hold.combo else "")
+        if self.hover == "minimise":
+            return "Minimise" + (f"  ·  {keys.label(self.settings['hotkey'])}" if self.hotkey_ok else "")
+        return {"picker": "Model and effort", "send": "Send"}.get(self.hover, "")
 
     def label(self):
         """What the model button says."""
@@ -1237,7 +1337,7 @@ class Bloom:
             self.prev_window = front
         if front != self.last_front:
             self.last_front = front
-            win.back_on_top([self.bar.hwnd, *self.marks.windows(), self.captions.layer.hwnd, self.cursor.layer.hwnd])
+            win.back_on_top([self.entry_hwnd if self.bar_shown else self.bar.hwnd, *self.marks.windows(), self.captions.layer.hwnd, self.cursor.layer.hwnd])
 
         self.shield.want(self.holding or self.shield.down)
         esc = win.is_down(0x1B) or self.shield.down
@@ -1280,7 +1380,10 @@ class Bloom:
             self.ensure_cursor()
         on = self.load is not None or self.captions.showing() or self.cursor.path
         self.cursor.step(dt, 1 if on else 0, self.brain.busy and not self.cursor.path, self.load)
-        self.captions.step(dt, self.cursor.pos, self.bounds())
+        m = px(art.BAR_M)
+        own = (self.bx + m, self.by, self.bx + art.WINDOW[0] - m, self.by + self.bottom) if self.bar_shown else \
+            (self.bx + art.WINDOW[0] // 2 - px(70), self.by, self.bx + art.WINDOW[0] // 2 + px(70), self.by + self.bottom)
+        self.captions.step(dt, self.cursor.pos, self.bounds(), own)
         return bool(on or moving or self.cursor.alpha > 0.01 or self.captions.alpha > 0.01 or self.drag
                     or self.mic != "off" or 0 < self.opened < 1)
 

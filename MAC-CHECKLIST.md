@@ -63,10 +63,12 @@ Close anything private first: Claude sees the screen while Bloom works. Pressing
 - [ ] **31.** Click the two small arrows at the end of the bar. It shrinks smoothly to a flower with a small ring under it. One click on the flower opens it again.
 - [ ] **32.** Minimise it and click things right beside the flower. The app behind gets those clicks.
 - [ ] **33.** Minimise it, hold **right Option** and talk. The pill says "Listening". Click its round stop button: nothing gets sent.
-- [ ] **34.** Minimise it, hold **right Option**, say "open TextEdit and type a short story", and let go. The pill changes between things like "Thinking", "Clicking" and "Typing", and while it types, a text icon shows beside Bloom's cursor. Click the stop button: it stops at once.
+- [ ] **34.** Minimise it, hold **right Option**, say "open TextEdit and type a short story", and let go. The pill changes between things like "Thinking", "Clicking" and "Typing", and while it types, a small pen shows beside Bloom's cursor. Click the stop button: it stops at once.
 - [ ] **35.** Minimise it, quit Bloom from the menu bar icon, and open it again. It opens as the small flower.
 - [ ] **36.** Ask "Show me with arrows and numbers how to change the wallpaper". The marks point at the right places, you can click through them, and they go away.
 - [ ] **37.** If you have a second screen, ask the same with System Settings on that screen. The marks still line up and look sharp.
+- [ ] **38.** Switch to another app, then click Bloom's bar and type. The words show in the bar, and Return sends them.
+- [ ] **39.** Ask "Make your captions bigger and put them at the bottom", then "Put them back beside the cursor".
 
 ## If something fails
 

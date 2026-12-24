@@ -1,4 +1,4 @@
-"""Bloom's icons. They are SVG files in assets/icons, all on a 24 by 24 grid with the same round 2-unit line.
+"""Bloom's icons. They are SVG files in assets/icons, all on a 24 by 24 grid with the same fine, round 1.7-unit line.
 
 Each one is worked out for exactly the pixels it will be shown on, so it is sharp at every display scale. This reads only the
 part of SVG that those files use: path (M L H V C Z), rect, circle, and fill="currentColor"."""
@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 FOLDER = Path(__file__).parent / "assets" / "icons"
-GRID, LINE = 24, 2
+GRID, LINE = 24, 1.7
 ROUND = 0.5523  # how far a curve's handles are from its ends, for a quarter of a circle
 
 
@@ -120,6 +120,6 @@ def mask(name, size):
 
 @functools.cache
 def parts(name, size):
-    """The icon without its dots, then each of its dots, for icons that move."""
+    """The icon without its moving parts, then each of those, for icons that move."""
     shapes = _shapes(name)
-    return [_draw([s for s in shapes if s[2] != "dot"], size)] + [_draw([s], size) for s in shapes if s[2] == "dot"]
+    return [_draw([s for s in shapes if s[2] != "moves"], size)] + [_draw([s], size) for s in shapes if s[2] == "moves"]

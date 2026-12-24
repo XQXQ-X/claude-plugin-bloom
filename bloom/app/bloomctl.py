@@ -5,6 +5,7 @@
   python bloomctl.py click x=400 y=300 caption="Opening the menu"
   python bloomctl.py ask "Open Notepad and write a haiku"
   python bloomctl.py guide "marks=[{\"kind\": \"step\", \"x\": 400, \"y\": 300, \"label\": \"Click here\"}]" seconds=10
+  python bloomctl.py captions size=large place=bottom
   python bloomctl.py show            (or minimise, or quit)
 """
 import base64
@@ -15,7 +16,7 @@ from link import call
 
 
 NUMBERS = {"x", "y", "to_x", "to_y", "screen", "count", "amount", "wait", "seconds"}
-OPTIONS = NUMBERS | {"caption", "button", "text", "keys", "url", "question", "marks"}
+OPTIONS = NUMBERS | {"caption", "button", "text", "keys", "url", "question", "marks", "steps", "size", "place"}
 
 
 def main(argv):
@@ -34,7 +35,7 @@ def main(argv):
             if not default:
                 sys.exit(f"I don't understand '{part}'. Use name=value, such as x=400.")
             key, value = default, part
-        args[key] = int(value) if key in NUMBERS else json.loads(value) if key == "marks" else value
+        args[key] = int(value) if key in NUMBERS else json.loads(value) if key in ("marks", "steps") else value
     try:
         reply = call(cmd, **args)
     except RuntimeError as e:

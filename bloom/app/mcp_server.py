@@ -34,6 +34,15 @@ TOOLS = [
     tool("drag", "Hold the left button at one point and release it at another.",
          {"x": X, "y": Y, "to_x": X, "to_y": Y, "caption": CAPTION, "screen": SCREEN},
          ("x", "y", "to_x", "to_y", "caption")),
+    tool("steps", "Do several actions in one go, in order, with one screenshot at the end. Faster and cheaper than one at a time. "
+         "Coordinates are from the latest screenshot, so only click on things that won't have moved.",
+         {"steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {
+             "do": {"type": "string", "enum": ["click", "type", "press", "scroll", "drag", "open_url", "wait"]},
+             "x": X, "y": Y, "to_x": X, "to_y": Y, "text": {"type": "string"}, "keys": {"type": "string"},
+             "amount": {"type": "integer"}, "url": {"type": "string"}, "button": {"type": "string", "enum": ["left", "right", "middle"]},
+             "count": {"type": "integer", "enum": [1, 2, 3]},
+             "seconds": {"type": "number", "description": "For wait: the longest to wait for the screen to change, up to 10"},
+             "caption": CAPTION, "screen": SCREEN}, "required": ["do"]}}}, ("steps",)),
     tool("point", "Show the user where something is, without clicking.",
          {"x": X, "y": Y, "caption": CAPTION, "screen": SCREEN}, ("x", "y", "caption")),
     tool("guide", "Draw on the user's screen to show them the way: arrows, lines, boxes and numbered steps. Clicks go through "
@@ -51,6 +60,12 @@ TOOLS = [
           "caption": CAPTION, "screen": SCREEN}, ("marks", "caption")),
     tool("open_url", "Open a web page in the user's browser.",
          {"url": {"type": "string"}, "caption": CAPTION, "screen": SCREEN}, ("url", "caption")),
+    tool("captions", "Change how your own captions look from now on, when the user asks for it.",
+         {"size": {"type": "string", "enum": ["smaller", "bigger", "small", "medium", "large", "huge"]},
+          "place": {"type": "string", "enum": ["cursor", "top", "bottom", "middle", "left", "right", "top left", "top right",
+                                               "bottom left", "bottom right"], "description": "cursor is beside your cursor"},
+          "x": {**X, "description": "With y, the middle of the captions, for an exact spot instead of a place"}, "y": Y,
+          "screen": SCREEN}),
     tool("confirm", "Ask the user to allow one specific action, and wait for the answer.",
          {"question": {"type": "string", "description": "Exactly what will happen, under 90 characters"}},
          ("question",)),

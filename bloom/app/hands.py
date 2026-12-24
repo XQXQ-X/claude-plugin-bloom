@@ -15,7 +15,7 @@ import marks as marks_mod
 from link import LINK
 from system import win
 
-CHANGES = {"click", "type", "press", "scroll", "drag", "open_url"}  # after these, marks would point at the wrong things
+CHANGES = {"click", "type", "press", "scroll", "drag", "open_url", "steps"}  # after these, marks would point at the wrong things
 MAX_WIDTH = 1440  # screenshots are scaled down to this before Claude sees them
 
 
@@ -38,8 +38,11 @@ class Hands:
         self.user_moved = 0.0
         self.sent_esc = 0.0
         self.actions = {n: getattr(self, "do_" + n) for n in (
-            "screenshot", "click", "type", "press", "scroll", "drag", "point", "guide", "open_url", "confirm", "say", "ask")}
+            "screenshot", "click", "type", "press", "scroll", "drag", "point", "guide", "open_url", "confirm", "say", "ask", "steps",
+            "captions")}
         self.now = None                       # the action being done
+        self.quiet = False                    # in the middle of several steps: only the last one needs a picture
+        self.shown = {}                       # by screen, the picture Claude saw last
         threading.Thread(target=self._watch_mouse, daemon=True).start()
 
     # -- the user's mouse
@@ -80,16 +83,16 @@ class Hands:
             self._check(epoch)
             time.sleep(min(left, 0.05))
 
-    def _settle(self, epoch, screen, before, most=1.3):
+    def _settle(self, epoch, screen, before, most=0.9, calm=0.18):
         """Waits until the screen has reacted and then stopped changing, so that quick steps don't wait like slow ones."""
-        self._sleep(0.12, epoch)
+        self._sleep(0.08, epoch)
         end, last, calm_since = time.monotonic() + most, None, 0.0
         while time.monotonic() < end:
             self._check(epoch)
             now = self._glance(screen)
             if last is None or self._differs(now, last):
                 calm_since = time.monotonic()
-            elif time.monotonic() - calm_since > 0.25 and self._differs(now, before):
+            elif time.monotonic() - calm_since > calm and self._differs(now, before):
                 return
             last = now
             time.sleep(0.03)
@@ -122,7 +125,10 @@ class Hands:
             raise ValueError(f"({x}, {y}) is outside the screenshot.")
         return px, py
 
-    def _look(self, screen, text="Done."):
+    def _look(self, screen, text="Done.", always=False):
+        """always: send the picture even if it is the one Claude has just seen."""
+        if self.quiet:
+            return {"ok": True, "text": text}
         mon, count = self._screen(screen)
         win.hide_from_capture(self.ui.hwnds, True)
         try:
@@ -133,6 +139,10 @@ class Hands:
         wide = min(MAX_WIDTH, mon["width"])
         if img.width != wide:
             img = img.resize((wide, round(mon["height"] * wide / mon["width"])), Image.LANCZOS)
+        small = np.asarray(img.convert("L"), np.int16)
+        old, self.shown[screen] = self.shown.get(screen), small
+        if not always and old is not None and old.shape == small.shape and np.count_nonzero(np.abs(small - old) > 10) < 40:
+            return {"ok": True, "text": f"{text} Screen {screen} looks exactly the same as in your latest screenshot of it."}
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=85)
         return {"ok": True, "image": base64.b64encode(buf.getvalue()).decode(),
@@ -170,16 +180,51 @@ class Hands:
             except Stopped:
                 return {"ok": False, "text": "The user pressed stop. Don't do anything else."}
             except TookOver:
+                self.quiet = False
                 return self._look(args.get("screen", 1),
-                                  "The user took over the mouse, so this action was NOT done. Here is the screen now.")
+                                  "The user took over the mouse, so this action was NOT done. Here is the screen now.", True)
             except (ValueError, TypeError, KeyError, RuntimeError) as e:
                 return {"ok": False, "text": str(e)}
             finally:
-                self.now = None
+                self.now, self.quiet = None, False
 
     def do_screenshot(self, epoch, screen=1, wait=0):
-        self._sleep(min(wait, 10), epoch)
-        return self._look(screen, "Here is the screen.")
+        if wait:  # once something has changed and come to rest, there is no need to wait any longer
+            self._settle(epoch, screen, self._glance(screen), min(wait, 10), 0.5)
+        return self._look(screen, "Here is the screen.", True)
+
+    def do_steps(self, epoch, steps):
+        """Several actions in a row, with one picture at the end. It stops at the first one that doesn't work."""
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
+            raise ValueError("steps must be a list of 1 to 12.")
+        screen = 1
+        for i, step in enumerate(steps, 1):
+            args = dict(step) if isinstance(step, dict) else {}
+            name, caption = args.pop("do", None), args.pop("caption", None)
+            self._check(epoch)
+            screen = args.get("screen", 1)
+            if caption:
+                self.ui.post("caption", caption)
+            self.now, self.quiet = "screenshot" if name == "wait" else name, True
+            try:
+                if name == "wait":
+                    self._settle(epoch, screen, self._glance(screen), min(float(args.get("seconds", 1)), 10), 0.4)
+                elif name in ("click", "type", "press", "scroll", "drag", "open_url"):
+                    self.actions[name](epoch, **args)
+                else:
+                    raise ValueError("do must be click, type, press, scroll, drag, open_url or wait.")
+            except (ValueError, TypeError, KeyError, RuntimeError) as e:
+                self.quiet = False
+                screen = screen if screen in range(1, len(self._screens()) + 1) else 1
+                return {**self._look(screen, f"Step {i} didn't work: {e} The steps after it were not done.", True), "ok": False}
+        self.quiet = False
+        return self._look(screen, f"All {len(steps)} steps were done.")
+
+    def do_captions(self, epoch, size=None, place=None, x=None, y=None, screen=1):
+        if size is None and place is None and x is None:
+            raise ValueError("Give a size, a place, or x and y.")
+        spot = self._to_pixels(x, y, screen) if x is not None and y is not None else None
+        return {"ok": True, "text": self.ui.change_captions(size, spot or place)}
 
     def do_click(self, epoch, x, y, screen=1, button="left", count=1):
         px, py = self._to_pixels(x, y, screen)
@@ -209,19 +254,19 @@ class Hands:
                 time.sleep(0.012)
         finally:
             win.hold_button(False)
-        self._sleep(0.5, epoch)
+        self._sleep(0.3, epoch)
         return self._look(screen)
 
     def do_scroll(self, epoch, x, y, amount, screen=1):
         px, py = self._to_pixels(x, y, screen)
         self._glide(px, py, epoch)
         self._place(px, py)
-        amount = max(-50, min(50, amount))
+        amount, before = max(-50, min(50, amount)), self._glance(screen)
         for _ in range(abs(amount)):
             self._check(epoch)
             win.wheel(amount > 0)
-            time.sleep(0.03)
-        self._sleep(0.5, epoch)
+            time.sleep(0.015)
+        self._settle(epoch, screen, before)
         return self._look(screen)
 
     def do_type(self, epoch, text, screen=1):
@@ -230,8 +275,8 @@ class Hands:
         for ch in text.replace("\r\n", "\n"):
             self._check(epoch)
             win.type_char(ch)
-            time.sleep(0.006)
-        self._sleep(0.3, epoch)
+            time.sleep(0.004)
+        self._sleep(0.15, epoch)
         return self._look(screen)
 
     def do_press(self, epoch, keys, screen=1):
@@ -284,8 +329,9 @@ class Hands:
     def do_open_url(self, epoch, url, screen=1):
         if not url.lower().startswith(("https://", "http://")):
             raise ValueError("Only http and https addresses can be opened.")
+        before = self._glance(screen)
         webbrowser.open(url)
-        self._sleep(2.5, epoch)
+        self._settle(epoch, screen, before, 3.5, 0.5)
         return self._look(screen)
 
     def do_confirm(self, epoch, question):

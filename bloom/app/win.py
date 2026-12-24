@@ -215,9 +215,10 @@ def set_owner(hwnd, owner):
 
 
 def back_on_top(hwnds):
-    """Puts windows above others that are always on top too, in this order, without taking the keyboard."""
+    """Puts windows above others that are always on top too, in this order, without taking the keyboard.
+    A window that belongs to another one takes that one along, just under itself."""
     for hwnd in hwnds:
-        u32.SetWindowPos(hwnd, w.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200)
+        u32.SetWindowPos(hwnd, w.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
 
 
 def pass_clicks(hwnd, on):
@@ -274,7 +275,15 @@ def front():
 
 
 def bring_front(hwnd):
+    """Gives a window the keyboard. Windows can refuse that to an app that wasn't used last, unless it shares the input of the
+    window that has the keyboard now."""
     u32.SetForegroundWindow(hwnd)
+    now = u32.GetForegroundWindow()
+    if now and now != hwnd:
+        me, them = k32.GetCurrentThreadId(), u32.GetWindowThreadProcessId(w.HWND(now), None)
+        if them and me != them and u32.AttachThreadInput(me, them, True):
+            u32.SetForegroundWindow(hwnd)
+            u32.AttachThreadInput(me, them, False)
 
 
 def follow_drag(hwnd, on):
