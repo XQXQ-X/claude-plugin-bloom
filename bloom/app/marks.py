@@ -48,7 +48,7 @@ def _strokes(size, lines, k):
     alpha = core + rim + dark
     x, y = np.linspace(0, 1, size[0])[None, :], np.linspace(0, 1, size[1])[:, None]
     t = ((x + y) / 2)[..., None]
-    color = np.array(art.EMBER) * (1 - t) + np.array((255, 138, 60)) * t
+    color = np.array(art.EMBER) * (1 - t) + np.array(art.GLOW) * t
     rgb = color * core[..., None] + np.array(art.CREAM) * rim[..., None] + np.array(art.NIGHT) * dark[..., None]
     rgb /= np.maximum(alpha, 1e-6)[..., None]
     return Image.fromarray(np.dstack([rgb, alpha * 255]).round().clip(0, 255).astype(np.uint8), "RGBA")
@@ -98,9 +98,9 @@ def _disc(number, k):
     img.putalpha(Image.fromarray((dark * 255).astype(np.uint8), "L"))
     art.pill(img, (c - r, c - r, c + r, c + r), r, art.CREAM)
     r -= edge
-    art.pill(img, (c - r, c - r, c + r, c + r), r, art.gradient((math.ceil(r * 2) + 2,) * 2, art.EMBER, (255, 122, 48)))
+    art.pill(img, (c - r, c - r, c + r, c + r), r, art.gradient((math.ceil(r * 2) + 2,) * 2, art.EMBER, art.GLOW))
     ImageDraw.Draw(img).text((c, c), str(number), font=art.font_px(round((17 if number < 10 else 14) * k)),
-                             fill=(255, 255, 255), anchor="mm")
+                             fill=art.WHITE, anchor="mm")
     return img
 
 

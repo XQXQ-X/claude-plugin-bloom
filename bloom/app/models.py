@@ -1,10 +1,10 @@
 """The Claude models Bloom offers, by exact version. To add one, put its number first in its family."""
 
 FAMILIES = {
-    "haiku": ("Haiku", ("5-5", "4-5"), "The lightest on your plan, for quick and simple things."),
-    "sonnet": ("Sonnet", ("5-6", "5-5", "5", "4-6"), "A middle ground between speed and skill."),
-    "opus": ("Opus", ("5-6", "5-5", "5", "4-8", "4-7", "4-6"), "The best pick if you're not sure."),
-    "fable": ("Fable", ("5-2", "5-1", "5"), "The most capable. It may need usage credits on top of your plan."),
+    "haiku": ("Haiku", ("5-5", "4-5"), "Lightest on your plan, for quick tasks"),
+    "sonnet": ("Sonnet", ("5-6", "5-5", "5", "4-6"), "A balance of speed and skill"),
+    "opus": ("Opus", ("5-6", "5-5", "5", "4-8", "4-7", "4-6"), "The best pick if you're not sure"),
+    "fable": ("Fable", ("5-2", "5-1", "5"), "Most capable, may need extra usage credits"),
 }
 EFFORTS = (("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra"), ("max", "Max"))
 
@@ -42,11 +42,7 @@ def effort(model, wanted):
     return "high" if wanted == "xhigh" else "low"
 
 
-def hint(model):
-    family, version = split(model)
-    if family not in FAMILIES:
-        return ""
-    title, versions, about = FAMILIES[family]
-    if version == versions[0]:
-        return f"Newest {title}. {about}"
-    return f"An older {title}. {title} {versions[0].replace('-', '.')} is the newest."
+def about(family, version=""):
+    """What to say under a model's name."""
+    title, versions, words = FAMILIES[family]
+    return words if version in ("", versions[0]) else f"An older version. {title} {versions[0].replace('-', '.')} is the newest"

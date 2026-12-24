@@ -16,7 +16,7 @@ from link import call
 
 
 NUMBERS = {"x", "y", "to_x", "to_y", "screen", "count", "amount", "wait", "seconds"}
-OPTIONS = NUMBERS | {"caption", "button", "text", "keys", "url", "question", "marks", "steps", "size", "place"}
+OPTIONS = NUMBERS | {"caption", "button", "text", "keys", "url", "question", "marks", "steps", "size", "place", "tasks", "who"}
 
 
 def main(argv):
@@ -35,7 +35,7 @@ def main(argv):
             if not default:
                 sys.exit(f"I don't understand '{part}'. Use name=value, such as x=400.")
             key, value = default, part
-        args[key] = int(value) if key in NUMBERS else json.loads(value) if key in ("marks", "steps") else value
+        args[key] = int(value) if key in NUMBERS else json.loads(value) if key in ("marks", "steps", "tasks") else value
     try:
         reply = call(cmd, **args)
     except RuntimeError as e:

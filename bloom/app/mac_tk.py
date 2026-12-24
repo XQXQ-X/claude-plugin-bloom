@@ -15,9 +15,15 @@ class TclError(Exception):
     pass
 
 
+# what tkinter calls the keys that the model panel listens to, by their number on a Mac
+NAMES = {126: "Up", 125: "Down", 123: "Left", 124: "Right", 115: "Home", 119: "End", 48: "Tab", 36: "Return", 76: "KP_Enter",
+         49: "space", 53: "Escape"}
+
+
 class Event:
-    def __init__(self, char=""):
-        self.char = char
+    def __init__(self, char="", code=None, shift=False):
+        self.keysym, self.state = NAMES.get(code, char), int(shift)
+        self.char = "" if char and "\uf700" <= char <= "\uf8ff" else char  # arrows and the like come as private characters
 
 
 def colour(text):
@@ -58,7 +64,7 @@ class BloomBox(AppKit.NSPanel):
 
     def sendEvent_(self, event):
         if event.type() == 10:  # a key went down
-            if self.tk.swallow():
+            if self.tk.swallow(Event(event.characters() or "", event.keyCode(), event.modifierFlags() & 1 << 17)):
                 return
             if not event.modifierFlags() & (1 << 20 | 1 << 18) and event.keyCode() not in (36, 76):
                 self.tk.entry.fire("<Key>", Event(event.characters() or ""))
@@ -166,8 +172,8 @@ class Tk:
     def bind_class(self, name, event, fn):
         self.classes[name] = fn
 
-    def swallow(self):
-        return any(self.classes[n](Event()) == "break" for n in self.entry.tags if n in self.classes)
+    def swallow(self, event=None):
+        return any(self.classes[n](event or Event()) == "break" for n in self.entry.tags if n in self.classes)
 
     # -- time
     def after(self, ms, fn):

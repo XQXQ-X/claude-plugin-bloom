@@ -116,10 +116,3 @@ def _draw(shapes, size):
 def mask(name, size):
     """The whole icon as a mask, `size` real pixels wide."""
     return _draw(_shapes(name), size)
-
-
-@functools.cache
-def parts(name, size):
-    """The icon without its moving parts, then each of those, for icons that move."""
-    shapes = _shapes(name)
-    return [_draw([s for s in shapes if s[2] != "moves"], size)] + [_draw([s], size) for s in shapes if s[2] == "moves"]

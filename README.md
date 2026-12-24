@@ -37,7 +37,7 @@ If you only want the files, click the green **Code** button at the top of this p
 ### Open it
 
 - **Command**: type `/bloom`.
-- **Button**: click the Bloom flower just above the message box in Claude's Code tab.
+- **Button**: click the Bloom character just above the message box in Claude's Code tab.
 
 ### Talk to it
 
@@ -84,7 +84,7 @@ claude plugin install bloom@bloom-on-this-pc
 
 ### 3. Open it
 
-Type `claude` in Terminal, press Return, then type `/bloom`. In the Claude desktop app you can also click the Bloom flower just above the message box in the Code tab.
+Type `claude` in Terminal, press Return, then type `/bloom`. In the Claude desktop app you can also click the Bloom character just above the message box in the Code tab.
 
 The first time, a Terminal window opens and sets Bloom up. This takes a few minutes. It asks whether you want to talk to Bloom as well, which downloads its speech engine (about 700 MB). Bloom then opens at the top of your screen.
 
@@ -104,7 +104,7 @@ macOS asks before an app may see the screen or use the mouse. Bloom tells you wh
 ### What is different on a Mac
 
 - Hold **right Option** to talk, instead of Right Ctrl. You can choose another key in the panel behind the model button.
-- The flower is in the menu bar at the top, not beside a clock at the bottom.
+- The character is in the menu bar at the top, not beside a clock at the bottom.
 - If you press Esc to cancel while talking, the app in front notices Esc too.
 - Claude opens apps with Spotlight (Command + Space) and uses Command shortcuts.
 - F-keys such as F8 need the fn key on most Mac keyboards, so they make poor talk keys.
@@ -115,14 +115,48 @@ macOS asks before an app may see the screen or use the mouse. Bloom tells you wh
 
 Quit Bloom from its menu bar icon, run `claude plugin uninstall bloom@bloom-on-this-pc`, then delete **Bloom** from the Applications folder inside your home folder. The `Bloom` folder in your home folder holds your conversations and the files Claude made; delete it if you don't want them.
 
-## The small flower
+## The model panel
 
-Minimise Bloom and it shrinks to a small flower at the top of the screen, with a pill under it that shows what Bloom is doing:
+Press the model button, or the Down arrow in the message box. Pick a model, then its version and how much effort it puts in.
+The arrow keys and Tab move, Space chooses, Enter chooses and closes, and Esc or a click anywhere else closes it. It opens above the
+bar when there is no room below.
+
+## The pixel character
+
+It shows what Bloom is really doing, on the bar, beside Bloom's cursor and while Bloom is minimised:
+
+| It | While Bloom |
+|---|---|
+| Breathes and blinks | Waits for you |
+| Cups a hand to its ear and leans in | Listens |
+| Has a thought bubble, and now and then hits a button | Thinks, looks at the screen or reads files |
+| Types on a tiny computer | Writes code, types, clicks or scrolls |
+| Writes on paper | Answers you, writes text, or writes down what you said |
+
+If animations are turned off in Windows or macOS, it stands still. The animations are drawn on your computer and use none of your Claude plan.
+
+## Several agents at once
+
+Ask for the number you want, such as "I want two agents working on this". Up to six Claudes then work at the same time.
+Without that, Bloom stays one Claude with its one normal character.
+
+- Each has its own cursor, its own captions beside it, and the same pixel character in a different hat: Top Hat, Blue Cap,
+  Party Hat, Hard Hat, Green Beanie and Red Beret.
+- There is only one real mouse and keyboard, so the agents take turns with them, and you always come first. Each works in its
+  own window in its own part of the screen. It can't click in another agent's window, and it looks again if something changed.
+- A row under the bar shows what each one is doing. Its round button stops that agent, and Stop all stops everyone. You can
+  also say or type "stop the blue cap" or "stop everyone", press Esc twice, or use the bar's stop button.
+- Every agent is a Claude of its own, so two agents use about twice as much of your plan.
+- On a Mac, Bloom can only tell apps apart, not two windows of the same app, so give each agent a different app.
+
+## The small character
+
+Minimise Bloom and only its pixel character stays at the top of the screen, standing on a pill that says what Bloom is doing:
 Listening, Thinking, Clicking, Typing and so on.
 
-- Click the flower or the pill to open Bloom again. Drag it to move it.
+- Click the character or the pill to open Bloom again. Drag it to move it.
 - The round stop button is there whenever there is something to stop. It stops the microphone, Claude, and anything drawn on the screen.
-- Only the flower and the pill take clicks. Everything around them goes to the app behind.
+- Only the character and the pill take clicks. Everything around them goes to the app behind.
 - Bloom opens the way you left it, also after a restart.
 
 ## The usage ring

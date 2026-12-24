@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// The Bloom flower as base64, read once.
-let flower: string | undefined
+// Bloom's character as base64, read once.
+let character: string | undefined
 
 async function isMac($: EngineInterface): Promise<boolean> {
   try {
@@ -74,7 +74,7 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const png = (flower ??= (await $.fs.read(`${$.plugin.root}/icon.png`, { as: 'bytes' })).base64)
+    const png = (character ??= (await $.fs.read(`${$.plugin.root}/icon.png`, { as: 'bytes' })).base64)
     const { Box, Button, Image, Text } = $.ui.resolve(e)
     return (
       <Box>

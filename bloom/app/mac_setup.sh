@@ -70,7 +70,7 @@ if [ ! -x "$program" ]; then
     mkdir -p "$build/Bloom.app/Contents/MacOS" "$build/Bloom.app/Contents/Resources"
     cp "$here/mac_info.plist" "$build/Bloom.app/Contents/Info.plist"
     cc -O2 -o "$build/Bloom.app/Contents/MacOS/Bloom" "$here/mac_launcher.c" || stop "Bloom.app couldn't be built. The lines above say why."
-    if "$python" -c 'import sys; from PIL import Image; i = Image.open(sys.argv[1]).convert("RGBA"); i = i.crop(i.getbbox()); i.resize((512, 512)).save(sys.argv[2])' \
+    if "$python" -c 'import sys; from PIL import Image; i = Image.open(sys.argv[1]).convert("RGBA"); i.resize((512, 512), 0).save(sys.argv[2])' \
         "$here/assets/bloom.webp" "$build/Bloom.png" 2>/dev/null; then
         sips -s format icns "$build/Bloom.png" --out "$build/Bloom.app/Contents/Resources/Bloom.icns" >/dev/null 2>&1
     fi

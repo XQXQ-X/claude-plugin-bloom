@@ -1,5 +1,7 @@
 """Thin Win32 layer: see-through windows, mouse and keyboard input."""
 import ctypes
+import winreg
+import subprocess
 import os
 import time
 from ctypes import wintypes as w
@@ -286,6 +288,76 @@ def bring_front(hwnd):
             u32.AttachThreadInput(me, them, False)
 
 
+def windows():
+    """Every window that is showing. None would mean that windows can't be told apart here."""
+    found = set()
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def one(hwnd, _):
+        if u32.IsWindowVisible(w.HWND(hwnd)):
+            found.add(hwnd)
+        return True
+    u32.EnumWindows(one, 0)
+    return found
+
+
+def alive(hwnd):
+    return bool(hwnd and u32.IsWindow(w.HWND(hwnd)) and u32.IsWindowVisible(w.HWND(hwnd)))
+
+
+def root_of(hwnd):
+    """The window that a dialog belongs to, or the window itself."""
+    return u32.GetAncestor(hwnd, 3) or hwnd
+
+
+def window_at(x, y):
+    """The app window that a click there would reach."""
+    u32.WindowFromPoint.restype, u32.WindowFromPoint.argtypes = w.HWND, [w.POINT]
+    hwnd = u32.WindowFromPoint(w.POINT(int(x), int(y)))
+    return root_of(hwnd) if hwnd else None
+
+
+def is_shell(hwnd):
+    """The desktop, the taskbar, Start and search: they belong to nobody."""
+    name = ctypes.create_unicode_buffer(60)
+    u32.GetClassNameW(w.HWND(hwnd), name, 60)
+    return is_taskbar(hwnd) or name.value in ("Progman", "WorkerW", "Windows.UI.Core.CoreWindow", "MultitaskingViewFrame",
+                                              "XamlExplorerHostIslandWindow", "ForegroundStaging", "#32768")
+
+
+def put_window(hwnd, box):
+    """Moves a window to (left, top, right, bottom), if it can be resized. Its invisible edges stay outside."""
+    if not u32.GetWindowLongPtrW(hwnd, -16) & 0x40000:
+        return False
+    u32.ShowWindow(hwnd, 9)
+    whole, seen = w.RECT(), w.RECT()
+    u32.GetWindowRect(w.HWND(hwnd), ctypes.byref(whole))
+    if dwm.DwmGetWindowAttribute(w.HWND(hwnd), 9, ctypes.byref(seen), ctypes.sizeof(seen)):
+        seen = whole
+    l, t = box[0] - (seen.left - whole.left), box[1] - (seen.top - whole.top)
+    r, b = box[2] + (whole.right - seen.right), box[3] + (whole.bottom - seen.bottom)
+    return bool(u32.SetWindowPos(hwnd, None, l, t, r - l, b - t, 0x4 | 0x10 | 0x4000))
+
+
+def open_window(url):
+    """Opens a web page in a browser window of its own. False if the user's browser isn't one that is known to do that."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as key:
+            kind = winreg.QueryValueEx(key, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, kind + r"\shell\open\command") as key:
+            command = winreg.QueryValueEx(key, "")[0]
+        program = command.split('"')[1] if command.startswith('"') else command.split()[0]
+        flag = {"chrome.exe": "--new-window", "msedge.exe": "--new-window", "brave.exe": "--new-window", "vivaldi.exe": "--new-window",
+                "opera.exe": "--new-window", "firefox.exe": "-new-window"}.get(program.rpartition("\\")[2].lower())
+        if not flag:
+            return False
+        subprocess.Popen([program, flag, url], close_fds=True)
+        return True
+    except (OSError, IndexError):
+        return False
+
+
 def follow_drag(hwnd, on):
     """Keeps sending the mouse to this window while something is dragged, also outside it."""
     u32.SetCapture(hwnd) if on else u32.ReleaseCapture()
@@ -323,6 +395,19 @@ def blocked(_):
 
 
 # ---------------------------------------------------------------- screens
+
+class MONITOR(ctypes.Structure):
+    _fields_ = [("size", w.DWORD), ("all", w.RECT), ("free", w.RECT), ("flags", w.DWORD)]
+
+
+def free(screen):
+    """The part of a screen (left, top, right, bottom) that the taskbar leaves free."""
+    u32.MonitorFromPoint.restype, info = w.HANDLE, MONITOR(size=ctypes.sizeof(MONITOR))
+    at = w.POINT((screen[0] + screen[2]) // 2, (screen[1] + screen[3]) // 2)
+    if not u32.GetMonitorInfoW(w.HANDLE(u32.MonitorFromPoint(at, 2)), ctypes.byref(info)):
+        return screen
+    return info.free.left, info.free.top, info.free.right, info.free.bottom
+
 
 def screens():
     with mss.MSS() as m:

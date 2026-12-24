@@ -97,6 +97,17 @@ def top():
     return round((whole.origin.y + whole.size.height - free.origin.y - free.size.height) * S)
 
 
+def free(screen):
+    """The part of a screen (left, top, right, bottom) that the Dock and the menu bar leave free."""
+    base = AppKit.NSScreen.screens()[0].frame().size.height
+    for s in AppKit.NSScreen.screens():
+        a, b = s.frame(), s.visibleFrame()
+        if abs(a.origin.x * S - screen[0]) < 2 and abs((base - a.origin.y - a.size.height) * S - screen[1]) < 2:
+            return (round(b.origin.x * S), round((base - b.origin.y - b.size.height) * S),
+                    round((b.origin.x + b.size.width) * S), round((base - b.origin.y) * S))
+    return screen
+
+
 def screens():
     err, ids, count = Quartz.CGGetActiveDisplayList(16, None, None)
     if err:
@@ -428,6 +439,35 @@ def bring_front(hwnd):
     on_main(go)
 
 
+def windows():
+    """None: only apps are told apart here, not their windows."""
+    return None
+
+
+def alive(hwnd):
+    return bool(hwnd and hwnd > 0 and AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(hwnd))
+
+
+def root_of(hwnd):
+    return hwnd
+
+
+def window_at(x, y):
+    return None
+
+
+def is_shell(hwnd):
+    return False
+
+
+def put_window(hwnd, box):
+    return False
+
+
+def open_window(url):
+    return False
+
+
 def follow_drag(hwnd, on):
     """macOS always does this by itself."""
 
@@ -483,7 +523,7 @@ class Tray:
     def __init__(self, hwnd, folder, tip):
         import art
         size = 18  # points
-        img = art.FLOWER.resize((size * 2,) * 2, Image.LANCZOS)
+        img = art.pixel.still(size * 2)
         cg = picture_from(img.convert("RGBa").tobytes(), *img.size)
         self.target = BloomClick.alloc().init()
         self.item = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(-2)  # square

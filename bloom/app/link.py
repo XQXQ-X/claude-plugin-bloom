@@ -4,6 +4,7 @@ import socket
 from pathlib import Path
 
 LINK = Path.home() / "Bloom" / "app" / "link.json"
+agent = 0     # which of Bloom's agents is calling; 0 is Claude itself
 
 
 def call(cmd, **args):
@@ -14,7 +15,7 @@ def call(cmd, **args):
         raise RuntimeError("Bloom isn't open.") from None
     with s:
         s.settimeout(None)
-        s.sendall(json.dumps({"token": info["token"], "cmd": cmd, "args": args}).encode() + b"\n")
+        s.sendall(json.dumps({"token": info["token"], "cmd": cmd, "args": args, "agent": agent}).encode() + b"\n")
         with s.makefile("rb") as f:
             line = f.readline()
     if not line:

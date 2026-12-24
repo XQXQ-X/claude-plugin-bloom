@@ -2,14 +2,11 @@
 import collections
 import contextlib
 import math
-import os
 import queue
 import re
 import threading
 import time
 import traceback
-
-from PIL import Image
 
 from system import MAC, win  # before any window exists: sets real-pixel mode
 import art
@@ -18,8 +15,12 @@ import keys
 import link
 import marks
 import models
-from art import S, px
-from hands import Hands, serve
+import panel
+import pixel
+from art import px
+from crew import Crew
+from cursors import Captions, Cursor
+from hands import DOING, Hands, serve
 from voice import Voice
 
 if MAC:
@@ -35,14 +36,11 @@ TICK = 0.045  # seconds for each bar of the sound meter
 TAP = 0.3     # letting go of the push-to-talk key sooner than this was only a tap
 TAIL = 0.2    # people let go a moment before their last word ends
 USAGE = 60, 300  # seconds between looks at how much usage is left: while Claude works, and otherwise
-TURN = 1.0    # seconds for the loading flower to go round once
-SHRINK = 0.34 # seconds between the bar and the small flower
+SHRINK = 0.34 # seconds between the bar and the small character
+OPEN_IN, SHUT_IN = 0.18, 0.12  # seconds for the model panel to open and to close
 SIZES = {"small": 18, "medium": 23, "large": 30, "huge": 40}  # of the captions
 PLACES = ("cursor", "top", "bottom", "middle", "left", "right", "top left", "top right", "bottom left", "bottom right")
 HOLD = 0.45   # what Bloom is doing stays readable at least this long
-DOING = {"screenshot": "Looking", "click": "Clicking", "type": "Typing", "press": "Pressing keys", "scroll": "Scrolling",
-         "drag": "Dragging", "point": "Showing you", "guide": "Showing you", "captions": "Changing captions", "open_url": "Opening a page",
-         "confirm": "Waiting for you"}
 
 
 def hexcolor(c):
@@ -52,197 +50,6 @@ def hexcolor(c):
 class Answer:
     def __init__(self, question):
         self.question, self.yes, self.done = question, False, threading.Event()
-
-
-class Cursor:
-    """Claude's cursor. It sets off fast, lands softly, leans into its movement, and floats a little while it waits."""
-
-    def __init__(self):
-        self.layer = win.Layer((px(art.BOX),) * 2)
-        self.pos = None                      # where the tip belongs
-        self.path = None
-        self.alpha = 0.0
-        self.lean = self.lean_speed = 0.0    # in degrees
-        self.speed = (0.0, 0.0)
-        self.calm = 0.0                      # 0 while moving, 1 when it has settled and may float
-        self.before = None
-        self.ripple_at = None
-        self.last = None
-        self.typing = None                   # the step of the typing icon while Bloom types
-
-    def go(self, x, y, start, arrived, speed):
-        if self.pos is None or self.alpha < 0.05:
-            self.pos = start
-        self.pos = self.before = tuple(p + d for p, d in zip(self.pos, self.drift()))
-        self.calm = 0.0
-        (x0, y0), dist = self.pos, math.hypot(x - self.pos[0], y - self.pos[1])
-        bend = min(64 * S, dist * 0.11)
-        nx, ny = (-(y - y0) / dist, (x - x0) / dist) if dist else (0, 0)
-        if ny > 0:
-            nx, ny = -nx, -ny  # the arc of a hand: over the top
-        mid = ((x0 + x) / 2 + nx * bend, (y0 + y) / 2 + ny * bend)
-        length = (0.17 + 0.078 * math.log2(1 + dist / (60 * S))) / max(0.2, speed)
-        self.path = (time.monotonic(), length, (x0, y0), mid, (x, y), arrived)
-
-    def halt(self):
-        if self.path:
-            self.path[5].set()
-            self.path = None
-
-    def drift(self):
-        t, k = time.monotonic(), 2.4 * S * self.calm
-        return math.sin(t * 1.3) * k, math.sin(t * 1.9 + 1) * k
-
-    def step(self, dt, want, thinking, load):
-        """load: how far round the loading flower is, or None when Bloom isn't working."""
-        self.alpha += max(-dt / 0.35, min(dt / 0.12, want - self.alpha))
-        if self.path:
-            t0, length, a, b, c, arrived = self.path
-            t = min(1, (time.monotonic() - t0) / length)
-            e = 1 - (1 - t) ** 4 * (1 + 4 * t)  # fastest a quarter of the way in, then a long soft landing
-            self.pos = tuple((1 - e) ** 2 * a[i] + 2 * (1 - e) * e * b[i] + e * e * c[i] for i in (0, 1))
-            if t >= 0.9:
-                arrived.set()  # within half a pixel: the click needn't wait for the rest
-            if t >= 1:
-                self.pos, self.path = c, None
-        if self.alpha <= 0.01 or not self.pos:
-            self.layer.hide()
-            self.last = self.before = None
-            self.lean = self.lean_speed = self.calm = 0.0
-            return
-
-        # lean: the tip leads and the tail follows, then swings back past the middle when it lands
-        old = self.before or self.pos
-        self.before = self.pos
-        k = min(1, dt * 30)
-        self.speed = tuple(v + ((p - o) / max(dt, 0.001) - v) * k for v, p, o in zip(self.speed, self.pos, old))
-        fast = math.hypot(*self.speed) / (2600 * S)
-        heading = math.atan2(self.speed[1], self.speed[0]) + math.radians(135)  # at rest the arrow points up and left
-        goal = 30 * min(1, fast) * math.sin(heading)
-        if thinking:
-            goal += 5 * self.calm * math.sin(time.monotonic() * 2.4)
-        for _ in range(4):
-            self.lean_speed += ((goal - self.lean) * 420 - self.lean_speed * 19) * dt / 4
-            self.lean += self.lean_speed * dt / 4
-        moving = self.path or fast > 0.02 or self.ripple_at
-        self.calm += (0 - self.calm) * min(1, dt * 12) if moving else (1 - self.calm) * min(1, dt * 2.5)
-
-        ripple, press = None, 0
-        if self.ripple_at:
-            age = time.monotonic() - self.ripple_at
-            if age < 0.55:
-                ripple = age / 0.55
-                press = math.sin(min(1, age / 0.22) * math.pi)
-            else:
-                self.ripple_at = None
-        x, y = (p + d - px(art.TIP) for p, d in zip(self.pos, self.drift()))
-        fx, fy = round((x % 1) * 4) / 4, round((y % 1) * 4) / 4
-        reach = min(0.16, fast * 0.12)
-        stretch = tuple(round(v / (2600 * S) / fast * reach, 2) for v in self.speed) if fast > 0.05 else (0.0, 0.0)
-        key = (round(self.lean * 2) / 2, load, round(press, 2), ripple, stretch, (fx, fy), self.typing)
-        if key != self.last:
-            self.last = key
-            self.layer.picture(art.cursor(*key))
-        self.layer.move(math.floor(x), math.floor(y))
-        self.layer.fade(self.alpha)
-
-
-class Captions:
-    """Words appear one after another, beside the cursor or wherever the user wants them."""
-
-    PACE = 0.06   # seconds between words
-
-    def __init__(self, size, place):
-        self.layer = None
-        self.look(size, place)
-        self.text, self.born = "", []
-        self.box, self.alpha, self.at = None, 0.0, None
-        self.next = self.end = 0.0
-        self.live = False
-
-    def look(self, size, place):
-        """size: of the letters. place: one of PLACES, or the (x, y) of a spot in real pixels. The window is made anew to fit."""
-        if self.layer:
-            self.layer.close()
-        self.size, self.place = size, place
-        self.wide, self.tall = art.caption_room(size)
-        self.layer = win.Layer((self.wide + 2 * px(art.CAP_M) + 4, self.tall + 2 * px(art.CAP_M) + 4))
-        self.last = self.box = self.at = None
-
-    def spot(self, bounds, box, bar):
-        """Where the words' box belongs when it isn't beside the cursor. bar: Bloom's own place, which stays free."""
-        left, top, right, bottom = bounds
-        wd, h = box
-        edge = px(28)
-        if isinstance(self.place, str):
-            x = left + edge if "left" in self.place else right - edge - wd if "right" in self.place else (left + right - wd) / 2
-            y = top + edge if "top" in self.place else bottom - edge - px(44) - h if "bottom" in self.place else (top + bottom - h) / 2
-        else:
-            x, y = self.place[0] - wd / 2, self.place[1] - h / 2
-            x, y = max(left + px(8), min(x, right - wd - px(8))), max(top + px(8), min(y, bottom - h - px(8)))
-        if x < bar[2] and x + wd > bar[0] and y < bar[3] and y + h > bar[1]:
-            y = bar[3] + px(10)
-        return x, y
-
-    def set(self, text, live=False):
-        self.text, self.born, self.live = clean(text), [], live
-        self.next = 0
-        self.end = time.monotonic() + 2
-
-    def add(self, more):
-        self.text += more
-
-    def showing(self):
-        return time.monotonic() < self.end
-
-    def step(self, dt, tip, bounds, bar):
-        now = time.monotonic()
-        words = clean(self.text).split()
-        # the last word may still be arriving
-        ready = len(words) - (1 if self.live and words and not self.text[-1:].isspace() else 0)
-        if len(self.born) < ready and now >= self.next:
-            self.born.append(now)
-            self.next = now + self.PACE
-        if len(self.born) < ready or self.live:
-            self.end = now + 2.2 + min(4, 0.18 * len(words))
-        want = 1 if self.born and now < self.end else 0
-        self.alpha += max(-dt / 0.3, min(dt / 0.12, want - self.alpha))
-        if self.alpha <= 0.01 or not self.born or not tip:
-            self.layer.hide()
-            self.box = self.at = self.last = None
-            return
-        lines, first, goal = art.caption_layout(words[:len(self.born)], self.size)
-        if not self.box:
-            self.box = goal
-        else:
-            k = min(1, dt * 16)
-            self.box = tuple(g if abs(g - b) < 1.5 else b + (g - b) * k for b, g in zip(self.box, goal))
-        # beside the cursor, on whichever side has room for the widest caption
-        left, top, right, bottom = bounds
-        wd, h = self.layer.size
-        beside = self.place == "cursor"
-        flip_x = beside and tip[0] + px(72) + self.wide > right
-        flip_y = beside and tip[1] + px(40) + self.tall > bottom
-        if beside:
-            x = tip[0] - px(22) + px(art.CAP_M) - wd if flip_x else max(left, tip[0] + px(62) - px(art.CAP_M))
-            y = tip[1] - px(20) + px(art.CAP_M) - h if flip_y else max(top, tip[1] + px(30) - px(art.CAP_M))
-        else:
-            x, y = (v - px(art.CAP_M) for v in self.spot(bounds, self.box, bar))
-        k = min(1, dt * 14)
-        self.at = (x, y) if not self.at or not beside else tuple(a + (g - a) * k for a, g in zip(self.at, (x, y)))
-        self.layer.move(*self.at)
-        # redraw only while a word is still settling or the box is changing size
-        key = (len(self.born), first, tuple(map(round, self.box)), flip_x, flip_y, id(self.born))
-        if key != self.last or now - self.born[-1] < 0.8:
-            self.last = key
-            img = art.caption(lines, first, [now - b for b in self.born], self.box, self.size)
-            self.layer.picture(img, wd - img.width if flip_x else 0, h - img.height if flip_y else 0)
-        self.layer.fade(self.alpha)
-
-
-def clean(text):
-    """Captions are plain words."""
-    return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", re.sub(r"[*`#]+", "", text))
 
 
 class Bloom:
@@ -255,26 +62,34 @@ class Bloom:
         self.captions = Captions(max(14, min(48, self.settings["caption_size"])),
                                  place if place in PLACES or isinstance(place, list) and len(place) == 2 else "cursor")
         self.bar = win.Layer(art.WINDOW)
-        self.bar_shown = not self.settings["minimised"]  # or only the small flower
-        self.morph = 0.0 if self.bar_shown else 1.0      # 0 is the bar, 1 the small flower, and in between it is changing
+        self.crew = Crew(self)  # the agents, when the user asks for more than one
+        self.wish = ""          # the user's latest message
+        self.bar_shown = not self.settings["minimised"]  # or only the small character
+        self.morph = 0.0 if self.bar_shown else 1.0      # 0 is the bar, 1 the small character, and in between it is changing
         self.inside = None      # what was on the bar, for while it changes
         self.slide = None       # from where to where it moves while it opens, to stay on the screen
-        self.wide = float(px(art.SPOT))  # the pill under the small flower grows and shrinks
+        self.wide = float(px(art.SPOT))  # the pill under the small character grows and shrinks
         self.status, self.status_at = "", 0.0
         self.ring = None        # percent used as the ring shows it, on its way to the real figure
         self.marks = marks.Marks()
         self.tuck = False       # minimise again once a question has been answered
         self.hover = None
         self.press = "", 0.0    # the button that was pressed last, and when
-        self.grabbed = None     # where the small flower was pressed; it opens unless it is dragged
+        self.grabbed = None     # where the small character was pressed; it opens unless it is dragged
         self.areas = {}
         self.bar_key = None
         self.sending = 0        # requests on their way to Claude
-        self.load = self.load_at = None  # how far round the loading flower is, and when it started; None while not working
-        self.load_drawn = self.load_spot = self.load_back = None  # the one in the bar: its state, place and background
+        self.work_at = None     # when the work that is going on began
+        self.making = ""        # what Claude is doing with its own files
+        self.buddy, self.look, self.look_drawn = pixel.Buddy(), pixel.IDLE, None  # the character, how it is held, and how it was drawn
         self.card = None        # (text, buttons)
         self.need, self.later, self.need_at = None, set(), 0.0  # a permission the system still has to give, and those put off
         self.picking = False    # the model and effort panel is open
+        self.pick = win.Layer(panel.ROOM)   # its window
+        self.pick_open, self.pick_key, self.pick_on = 0.0, None, None  # how far it has opened, what it shows, where the arrow keys are
+        self.pick_areas, self.bar_areas = {}, {}    # both measured from the corner of the bar's window
+        self.free = {}          # what the taskbar leaves of each screen, and when that was looked up
+        self.glow, self.ticks, self.spots = {}, {}, None  # what glides: hover colours, ticks and the two markers
         self.shown_card, self.opened = None, 0.0
         self.yielding = False   # clicks go through the bar to what is behind it
         self.bottom = px(art.BAR_M + art.BAR_H + 38)
@@ -316,7 +131,7 @@ class Bloom:
         self.entry = tk.Entry(self.root, bd=0, highlightthickness=0, relief="flat",
                               font=("Segoe UI", -px(18)), bg=hexcolor(art.CREAM),
                               fg=hexcolor(art.MUTED), insertbackground=hexcolor(art.EMBER),
-                              selectbackground=hexcolor((255, 214, 178)), selectforeground=hexcolor(art.INK),
+                              selectbackground=hexcolor(art.PICKED), selectforeground=hexcolor(art.INK),
                               insertwidth=max(2, px(2)))
         self.entry.pack(fill="both", expand=True)
         self.entry.insert(0, PLACEHOLDER)
@@ -327,9 +142,9 @@ class Bloom:
         self.entry.bind("<Return>", lambda e: self.send())
         self.entry.bind("<Key>", self._typed)
         self.entry.bind("<Control-a>", lambda e: (self.entry.select_range(0, "end"), "break")[1])
-        # while a push-to-talk key is being chosen, keys do nothing else
+        # the panel gets keys first; and while a push-to-talk key is being chosen, they do nothing else
         self.entry.bindtags(("Choosing", *self.entry.bindtags()))
-        self.root.bind_class("Choosing", "<Key>", lambda e: "break" if self.choosing is not None else None)
+        self.root.bind_class("Choosing", "<Key>", lambda e: "break" if self.choosing is not None or self.panel_key(e) else None)
         self.root.protocol("WM_DELETE_WINDOW", lambda: None if self.choosing is not None else self.quit())
 
         screen_w = win.main_width()
@@ -338,8 +153,8 @@ class Bloom:
         self.root.update()
         self.entry_hwnd = int(self.root.wm_frame(), 16)
         win.set_owner(self.entry_hwnd, self.bar.hwnd)
-        self.own = [self.bar.hwnd, self.cursor.layer.hwnd, self.captions.layer.hwnd, self.entry_hwnd]
-        self.hwnds = self.own   # with the marks on the screen
+        self.own = [self.bar.hwnd, self.cursor.layer.hwnd, self.captions.layer.hwnd, self.entry_hwnd, self.pick.hwnd]
+        self.hwnds = self.own + self.crew.windows()   # with the marks on the screen
         if self.bar_shown:
             self.draw_bar()
         else:
@@ -386,6 +201,36 @@ class Bloom:
     def post(self, kind, value=None):
         self.inbox.put((kind, value))
 
+    def all_windows(self):
+        """Everything of Bloom's. Claude's pictures leave it out."""
+        return self.own + self.crew.windows() + self.marks.windows()
+
+    def on_main(self, fn):
+        """Runs something where the windows live, and gives back what it returns."""
+        box, done = {}, threading.Event()
+
+        def go():
+            try:
+                box["out"] = fn()
+            except ValueError as e:
+                box["problem"] = e
+            done.set()
+        self.post("call", go)
+        if not done.wait(20):
+            raise RuntimeError("Bloom didn't answer.")
+        if "problem" in box:
+            raise box["problem"]
+        return box["out"]
+
+    def start_crew(self, tasks):
+        return self.on_main(lambda: self.crew.start(tasks, self.wish))
+
+    def stop_agents(self, who):
+        return self.on_main(lambda: self.crew.stop(who))
+
+    def hands_of(self, number):
+        return next((a.hands for a in list(self.crew.agents) if a.number == number and a.state == "busy"), None)
+
     def glide(self, x, y):
         arrived = threading.Event()
         self.post("glide", (x, y, arrived))
@@ -419,6 +264,8 @@ class Bloom:
         """If the bar covers the spot Claude wants to click, let the click through to what is behind."""
         self.yielding = True
         self.bar.let_clicks_through(True)
+        self.pick.let_clicks_through(True)
+        self.crew.layer.let_clicks_through(True)
         win.pass_clicks(self.entry_hwnd, True)
         try:
             yield
@@ -645,6 +492,131 @@ class Bloom:
         self.stuck = keys.pressed()     # whatever is already down doesn't count until it has been let go
         self.focus()                    # keeps the keys out of other apps
 
+    # -- the model panel
+    def panel_key(self, event):
+        """Down opens the panel. In it, the arrows, Tab, Home and End move, Enter chooses and closes, Space chooses, and Esc closes.
+        Returns whether the key was for the panel."""
+        key = event.keysym
+        if not self.picking:
+            if key != "Down" or not self.bar_shown or self.card or self.mic != "off":
+                return False
+            self.picking, self.pick_on = True, f"family:{models.split(self.settings['model'])[0]}"
+            return True
+        stops, at = panel.stops(self.settings["model"]), self.pick_on
+        i = stops.index(at) if at in stops else None
+        if key == "Escape":
+            self.picking = False
+        elif key in ("Up", "Down"):
+            now = f"family:{models.split(self.settings['model'])[0]}"
+            self.pick_on = stops[(i + (1 if key == "Down" else -1)) % len(stops)] if i is not None else \
+                now if now in stops else stops[0]
+        elif key in ("Home", "End") and at:
+            self.pick_on = stops[0 if key == "Home" else -1]
+        elif key in ("Tab", "ISO_Left_Tab"):
+            parts = [next(s for s in stops if s.startswith("family:")), *(s for s in stops if not s.startswith("family:"))]
+            now = parts.index(at) if at in parts else 0 if at else -1
+            back = key != "Tab" or getattr(event, "state", 0) & 1
+            self.pick_on = parts[(now + (-1 if back else 1)) % len(parts)]
+        elif key in ("Left", "Right") and at in ("versions", "efforts"):
+            self.panel_step(1 if key == "Right" else -1)
+        elif key in ("Return", "KP_Enter", "space") and at:
+            if at == "talk":
+                self.choose_key()
+            else:
+                if at.startswith("family:"):
+                    self.pick_choose(at)
+                self.picking = key == "space"
+        elif key in ("Return", "KP_Enter") and not self.typed():
+            self.picking = False
+        else:
+            if event.char and event.char.isprintable():
+                self.picking = False    # they are writing a message
+            return key in ("Left", "Right") and bool(at)
+        return True
+
+    def panel_step(self, by):
+        """One version or effort level further, with the arrow keys."""
+        model = self.settings["model"]
+        family = models.split(model)[0]
+        kind, options = ("effort", [k for k, _ in models.efforts(model)]) if self.pick_on == "efforts" else \
+            ("model", [f"claude-{family}-{v}" for v in models.FAMILIES[family][1]])
+        now = panel.places(model, self.settings["effort"])[kind == "effort"]
+        self.brain.choose(kind, options[max(0, min(len(options) - 1, now + by))])
+
+    def pick_choose(self, hit):
+        kind, value = hit.split(":")
+        if kind != "family":
+            self.brain.choose(kind, value)
+        elif models.split(self.settings["model"])[0] != value:
+            self.brain.choose("model", models.newest(value))
+
+    def follow_panel(self, now, dt):
+        """Opens, moves, redraws and closes the model panel. Returns whether anything in it is moving."""
+        want = self.picking and self.bar_shown and self.morph == 0 and not self.card and self.mic == "off"
+        smooth = win.animations()
+        if not want and not self.pick_open:
+            if self.pick_areas:
+                self.pick_areas = {}
+            return False
+        if want and not self.pick_open:
+            self.glow, self.ticks, self.spots, self.pick_key = {}, {}, None, None
+        self.pick_open = max(0.0, min(1.0, self.pick_open + (dt / OPEN_IN if want else -dt / SHUT_IN))) if smooth else float(want)
+        if not self.pick_open:
+            self.pick.hide()
+            self.pick.let_clicks_through(True)
+            self.pick_areas, self.pick_on = {}, None
+            return False
+
+        model, effort, moving = self.settings["model"], self.settings["effort"], False
+        k = min(1.0, dt * 18) if smooth else 1.0
+
+        def glide(a, b):
+            """a, a little nearer to b."""
+            nonlocal moving
+            if abs(b - a) < 0.02:
+                return float(b)
+            moving = True
+            return a + (b - a) * k
+        for store, on in ((self.glow, self.hover if want and self.hover in self.pick_areas else None),
+                          (self.ticks, models.split(model)[0])):
+            for name in {*store, on} - {None}:
+                first = store is self.ticks and not self.ticks
+                store[name] = 1.0 if first else glide(store.get(name, 0.0), name == on)
+                if not store[name]:
+                    del store[name]
+        goal = panel.places(model, effort)
+        fresh = self.spots is None or self.spots[2] != models.split(model)[0]
+        spots = [g if fresh or g < 0 or s < 0 else glide(s, g) for s, g in zip(goal if fresh else self.spots, goal)]
+        self.spots = (*spots, models.split(model)[0])
+
+        talk, choosing = keys.label(self.hold.combo), self.choosing is not None
+        m, bx, by = px(art.BAR_M), self.bx, self.by
+        bar = bx + m, by + m, bx + m + px(art.BAR_W), by + m + px(art.BAR_H)
+        x, y, up, two = panel.place(bar, bx + self.bar_areas["picker"][2] if "picker" in self.bar_areas else bar[2],
+                                    self.free_screen(bar), *(panel.size(self.problem, choosing, talk, n) for n in (False, True)))
+        key = (model, effort, talk, choosing, self.problem, tuple(sorted((n, round(v, 1)) for n, v in self.glow.items())),
+               tuple(sorted((n, round(v, 1)) for n, v in self.ticks.items())), tuple(round(s, 2) for s in spots), self.pick_on, up, two)
+        if key != self.pick_key:
+            opening, self.pick_key = self.pick_key is None, key
+            img, self.pick_inner = panel.draw(*key)
+            self.pick.picture(img)
+            if opening:
+                win.back_on_top([self.pick.hwnd, *self.marks.windows(), self.captions.layer.hwnd, self.cursor.layer.hwnd])
+        gone = (1 - self.pick_open) ** 3 if want else 1 - self.pick_open
+        self.pick.move(x - m, y - m + round(gone * px(8)) * (1 if up else -1))
+        self.pick.fade(1 - gone)
+        dx, dy = x - m - bx, y - m - by
+        self.pick_areas = {n: (a + dx, b + dy, c + dx, d + dy) for n, (a, b, c, d) in self.pick_inner.items()} if want else {}
+        return moving or self.pick_open < 1
+
+    def free_screen(self, bar):
+        """The screen that the middle of the bar is on, or the nearest one, without the taskbar."""
+        x, y = (bar[0] + bar[2]) / 2, (bar[1] + bar[3]) / 2
+        near = min(self.all_screens(), key=lambda s: max(s[0] - x, 0, x - s[2]) + max(s[1] - y, 0, y - s[3]))
+        if near not in self.free or time.monotonic() - self.free[near][1] > 2:
+            self.free[near] = win.free(near), time.monotonic()
+        return self.free[near][0]
+
     def follow_choice(self):
         """Takes the most keys that were down together, as soon as one of them comes up."""
         down = keys.pressed()
@@ -748,6 +720,11 @@ class Bloom:
             self.check_sign_in()
             return
         self.marks.fade_away()
+        if who := self.crew.meant(text):
+            self.crew.stop(who)
+            return
+        self.wish = text
+        self.brain.news = self.crew.news() or self.brain.news
         self.captions.set("On it.")
         self.ensure_cursor()
         self.sending += 1
@@ -781,15 +758,19 @@ class Bloom:
             self.stop()
 
     def stop(self):
+        """Everyone stops: Claude and all its agents."""
         self.marks.fade_away()
         self.hands.epoch += 1
         self.cursor.halt()
+        self.crew.stop()
         self.brain.stop()
         self.captions.set("Stopped.")
         self.warm()
 
     def new_chat(self):
         self.hands.epoch += 1
+        self.crew.stop()
+        self.crew.told = True
         self.brain.new_chat()
         self.captions.set("New conversation.")
         self.ensure_cursor()
@@ -816,7 +797,7 @@ class Bloom:
         self.focus()
 
     def minimise(self, remember=True):
-        """Shrinks to a small flower, which shows what Bloom is doing. Everything keeps working."""
+        """Shrinks to a small character, which shows what Bloom is doing. Everything keeps working."""
         self.focus_try += 1
         if self.bar_shown:
             self.bar_shown = False
@@ -837,7 +818,7 @@ class Bloom:
         return art.content(art.bar(self.action(), None, self.label(), "", None, 0, None, None, False, None, self.used())[0])
 
     def on_screen(self):
-        """Where the bar has to be so that all of it is on the screen. The small flower may have been dragged to an edge."""
+        """Where the bar has to be so that all of it is on the screen. The small character may have been dragged to an edge."""
         mid = self.bx + art.WINDOW[0] // 2, self.by + px(art.BLOB_Y)
         m, wide = px(art.BAR_M), px(art.BAR_W)
         for left, top, right, bottom in self.all_screens():
@@ -858,6 +839,7 @@ class Bloom:
 
     def quit(self):
         self.brain.stop()
+        self.crew.close()
         self.voice.close()
         self.tray.close()
         with contextlib.suppress(OSError):
@@ -952,7 +934,11 @@ class Bloom:
 
     # -- messages
     def handle(self, kind, v):
-        if kind == "glide":
+        if kind == "crew":
+            v[0].handle(*v[1:])
+        elif kind == "call":
+            v()
+        elif kind == "glide":
             x, y, arrived = v
             self.cursor.go(x, y, self.home(), arrived, self.settings["cursor_speed"])
         elif kind == "jump":
@@ -962,7 +948,7 @@ class Bloom:
         elif kind == "look":
             self.captions.look(*v)
             self.own[2] = self.captions.layer.hwnd
-            self.hwnds = self.own + self.marks.windows()
+            self.hwnds = self.all_windows()
         elif kind == "caption":
             self.ensure_cursor()
             self.captions.set(v)
@@ -1012,6 +998,8 @@ class Bloom:
                 self.card = ("Sign in with your Claude account to start. Bloom uses your plan's usage.", ("Sign in",))
         elif kind == "brain":
             event, value = v
+            if event in ("text_start", "making"):
+                self.making = value     # nothing, or what it is doing with a file
             if event == "text_start":
                 self.ensure_cursor()
                 self.captions.set("", live=True)
@@ -1045,19 +1033,18 @@ class Bloom:
                 else:
                     self.stop_listening()
             elif hit == "picker":
-                self.picking = not self.picking
+                self.picking, self.pick_on = not self.picking, None
+                if self.picking:
+                    self.focus()    # so that the arrow keys and Esc work too
             elif hit == "minimise":
                 self.minimise()
             elif hit == "usage":
                 self.usage_due = True
             elif hit == "talk" and self.choosing is None:
                 self.choose_key()
-            elif hit and hit.startswith(("model:", "effort:")) and self.picking:
-                self.brain.choose(*hit.split(":"))
-            elif hit and hit.startswith("family:") and self.picking:
-                family = hit.split(":")[1]
-                if models.split(self.settings["model"])[0] != family:
-                    self.brain.choose("model", models.newest(family))
+            elif hit and hit.startswith(("model:", "effort:", "family:")) and self.picking:
+                self.pick_on = None
+                self.pick_choose(hit)
             elif hit == "Edit":
                 self.stop_listening("edit")
             elif hit == "Send now":
@@ -1078,7 +1065,7 @@ class Bloom:
             elif hit in ("Allow", "Don't allow") and self.answer:
                 self.answer.yes = hit == "Allow"
                 self.answer.done.set()
-            elif hit == "flower":
+            elif hit == "buddy":
                 self.start_drag()
             elif hit == "bar" and self.mic == "off":
                 self.focus()
@@ -1107,7 +1094,7 @@ class Bloom:
         self.place_entry()
 
     def mini_mouse(self, msg, hit):
-        """The small flower and its pill: one click opens Bloom, dragging moves it, and the stop button stops everything."""
+        """The small character and its pill: one click opens Bloom, dragging moves it, and the stop button stops everything."""
         if msg == 0x201 and hit == "stop":
             self.stop_all()
         elif msg == 0x201 and hit:
@@ -1127,18 +1114,28 @@ class Bloom:
             self.tray_menu()
 
     def working(self):
+        """Whether there is anything to stop: Claude itself or one of its agents."""
+        return self.busy() or bool(self.crew.busy())
+
+    def busy(self):
         """From the moment a request is sent until Claude finishes, fails or is stopped."""
         return bool(self.sending or self.brain.busy or
                     self.hands.lock.locked() and self.hands.doing == self.hands.epoch)
 
     def follow_work(self, now):
-        """Runs the loading flower while there is work, always starting with the top petal."""
-        if not self.working():
-            self.load = self.load_at = None
-            return
-        if self.load_at is None:
-            self.load_at = now
-        self.load = round((now - self.load_at) / TURN % 1, 3) % 1 if win.animations() else 0.0
+        """Notices when work begins and ends."""
+        if not self.busy():
+            self.work_at, self.making = None, ""
+        elif self.work_at is None:
+            self.work_at = now
+
+    def follow_buddy(self, now, dt):
+        """The character does what Bloom is really doing. Returns whether it is taking something up or putting it away."""
+        want = pixel.act(self.status, self.work_at is not None)
+        if self.status == "Showing you" and self.work_at is not None:
+            want = "writing"            # it is drawing on the screen
+        self.look = self.buddy.step(now, dt, want, self.level if self.mic == "on" else 0.0, win.animations())
+        return self.buddy.changing
 
     def action(self):
         """While Claude works the round button stops it, unless there is something new to send."""
@@ -1146,9 +1143,13 @@ class Bloom:
 
     # -- drawing
     def chip(self):
+        if self.picking:
+            return ""
         if self.hover == "usage":
             return "  \u00b7  ".join(self.usage_lines())
-        if self.load is not None:
+        if n := len(self.crew.busy()):
+            return self.crew.label() + " working  \u00b7  press Esc twice to stop" + (" them all" if n > 1 else "")
+        if self.work_at is not None:
             return "Working  ·  press Esc twice to stop"
         limit = self.usage_tightest()
         if limit and 100 - limit[1] >= art.LOW:
@@ -1173,11 +1174,8 @@ class Bloom:
 
     def draw_bar(self, dt=1.0):
         ready, now, label = hasattr(self, "hands"), time.monotonic(), self.label()
-        model, effort = self.settings["model"], self.settings["effort"]
-        effort = models.effort(model, effort)
         card = ("message", *self.card) if self.card else self.speech_card() if self.mic != "off" else \
-            ("picker", model, effort, keys.label(self.hold.combo), self.choosing is not None, self.problem) \
-            if self.picking else None
+            None
         if card:
             if not self.shown_card:
                 self.opened = 0.0
@@ -1189,24 +1187,18 @@ class Bloom:
         left = max(0.0, min(1.0, (self.send_at - now) / self.settings["send_after"])) if self.send_at else None
         eased = 1 - (1 - self.opened) ** 3
         key = (self.action() if ready else "send", self.hover, label, self.chip() if ready else "",
-               self.shown_card, round(eased, 2), sound, left, self.load is not None,
+               self.shown_card, round(eased, 2), sound, left, self.work_at is not None,
                "picker" if self.picking else self.pressed(), self.used())
         self.bar.move(self.bx, self.by)
-        img = None
         if key != self.bar_key:
             self.bar_key = key
-            img, self.areas, self.bottom, self.load_spot = art.bar(*key)
-            self.load_back = img.crop(self.load_spot) if self.load_spot else None
-        if self.load_spot and (img or self.load != self.load_drawn):
-            self.load_drawn = self.load
-            flower = Image.alpha_composite(self.load_back, art.loader(px(art.LOADER_SMALL), self.load))
-            if img:
-                img.paste(flower, self.load_spot)
-            else:
-                self.bar.patch(flower, *self.load_spot[:2])
-        if img:
+            img, self.bar_areas, self.bottom = art.bar(*key, self.look)
             self.bar.picture(img)
+        elif self.look != self.look_drawn:
+            self.bar.patch(art.face(self.look), *art.face_spot())
+        self.look_drawn = self.look
         self.bar.fade(1)
+        self.areas = {**self.pick_areas, **self.bar_areas}
 
     def doing(self):
         """What Bloom is really doing now, in a word or two. "" while it only waits for something to do."""
@@ -1218,8 +1210,8 @@ class Bloom:
             return "Stopping" if self.after == "drop" else "Writing it down"
         if self.hands.now and self.hands.doing == self.hands.epoch:
             return DOING.get(self.hands.now, "Working")
-        if self.working():
-            return "Answering" if self.captions.live else "Thinking"
+        if self.busy():
+            return self.making or ("Answering" if self.captions.live else "Thinking")
         if self.marks.items:
             return "Showing you"
         return "Needs you" if self.card else ""
@@ -1234,16 +1226,16 @@ class Bloom:
         """Returns whether the pill is changing size."""
         ending = self.mic == "finishing" and self.after == "drop"
         stop = self.working() or bool(self.marks.items) or self.mic != "off" and not ending
-        label = self.status or ("Ready" if self.hover else "")
-        loud = 0.0
-        if self.mic != "off":
-            loud = round(0.15 + 0.85 * self.sound(now, dt)[2], 2) if self.mic == "on" else 0.15
+        label = self.status or self.crew.label() or ("Ready" if self.hover else "")
+        if self.mic == "on":
+            self.sound(now, dt)     # the character listens to how loud it is
         note = self.usage_lines() if self.hover == "usage" else (self.said,) if self.mic != "off" and self.said else ()
         goal = art.mini_width(label, stop)
         self.wide += (goal - self.wide) * min(1, dt * 16)
         if abs(goal - self.wide) < 1 or not win.animations():
             self.wide = float(goal)
-        key = ("mini", label, stop, self.hover, self.pressed(), self.used(), round(self.wide), self.load, loud, note)
+        key = ("mini", label, stop, self.hover, self.pressed(), self.used(), round(self.wide),
+               self.look, note)
         self.bar.move(self.bx, self.by)
         if key != self.bar_key:
             self.bar_key = key
@@ -1255,7 +1247,7 @@ class Bloom:
         return self.wide != goal
 
     def draw_change(self, dt):
-        """The bar shrinks to the small flower, or grows back out of it."""
+        """The bar shrinks to the small character, or grows back out of it."""
         goal = 0.0 if self.bar_shown else 1.0
         self.morph += max(-dt / SHRINK, min(dt / SHRINK, goal - self.morph)) if win.animations() else goal - self.morph
         t = self.morph
@@ -1263,10 +1255,10 @@ class Bloom:
         if self.slide:
             a, b = self.slide
             self.bx = round(b + (a - b) * eased)
-        self.areas, self.bar_key, self.load_spot = {}, None, None
+        self.areas, self.bar_key = {}, None
         self.bar.move(self.bx, self.by)
         if t != goal:
-            self.bar.picture(art.morph(eased, self.inside, self.used()))
+            self.bar.picture(art.morph(eased, self.inside, self.used(), self.look))
             self.bar.fade(1)
             return
         self.slide = self.inside = None
@@ -1306,7 +1298,12 @@ class Bloom:
         now = time.monotonic()
         dt, self.last_frame = min(0.05, now - self.last_frame), now
         while win.events:
-            _, msg, wp, x, y = win.events.pop(0)
+            layer, msg, wp, x, y = win.events.pop(0)
+            if layer is self.crew.layer:
+                self.crew.mouse(msg, x, y)
+                continue
+            if layer is self.pick and self.pick.at:
+                x, y = x + self.pick.at[0] - self.bx, y + self.pick.at[1] - self.by
             if msg == 0x312:
                 if wp == 1 and self.choosing is None:  # the push-to-talk key is followed below
                     self.toggle_bar()
@@ -1321,7 +1318,8 @@ class Bloom:
                 self.mouse(msg, x, y)
         while not self.inbox.empty():
             self.handle(*self.inbox.get())
-        if self.choosing is not None:
+        choosing = self.choosing is not None    # then Esc only keeps the old key
+        if choosing:
             self.follow_choice()
         elif event := self.hold.step(now, win.pressed_at):
             self.talk(event, now)
@@ -1337,12 +1335,17 @@ class Bloom:
             self.prev_window = front
         if front != self.last_front:
             self.last_front = front
-            win.back_on_top([self.entry_hwnd if self.bar_shown else self.bar.hwnd, *self.marks.windows(), self.captions.layer.hwnd, self.cursor.layer.hwnd])
+            win.back_on_top([self.entry_hwnd if self.bar_shown else self.bar.hwnd, self.crew.layer.hwnd, *([self.pick.hwnd] if self.pick_open else []), *self.marks.windows(),
+                              *self.crew.windows()[1:],
+                              self.captions.layer.hwnd, self.cursor.layer.hwnd])
 
         self.shield.want(self.holding or self.shield.down)
         esc = win.is_down(0x1B) or self.shield.down
-        if esc and not self.esc_down and now - self.hands.sent_esc > 0.5 and self.choosing is None:
-            self.marks.fade_away()
+        if esc and not self.esc_down and now - self.hands.desk.sent_esc > 0.5 and not choosing:
+            if self.picking:
+                self.picking = False
+            else:
+                self.marks.fade_away()
             if self.mic in ("starting", "on"):
                 self.stop_listening("drop")
             elif now - self.esc_at < 1 and self.working():
@@ -1355,41 +1358,55 @@ class Bloom:
         self.follow_usage(now)
         moving = self.follow_ring(dt)
         self.follow_status(now)
+        moving = self.follow_buddy(now, dt) or moving
         if self.morph != (0.0 if self.bar_shown else 1.0):
             self.draw_change(dt)
             moving = True
         mx, my = win.cursor_pos()
         mx, my = mx - self.bx, my - self.by
         over = [n for n, (a, b, c, d) in self.areas.items() if a <= mx < c and b <= my < d]
-        self.hover = next((n for n in over if n not in (("flower", "bar", "card") if self.bar_shown else ())), None)
+        self.hover = next((n for n in over if n not in (("buddy", "bar", "card", "panel") if self.bar_shown else ())), None)
         if not self.yielding:
             self.bar.let_clicks_through(not over and not self.drag)
+            self.pick.let_clicks_through("panel" not in over)
         if self.bar_shown and self.morph == 0:
-            if self.picking and not over and win.is_down(1):
+            if self.picking and win.is_down(1) and "panel" not in over and "picker" not in over:
                 self.picking = False
+            moving = self.follow_panel(now, dt) or moving
             self.draw_bar(dt)
-        elif not self.bar_shown and self.morph == 1:
+        elif self.pick_open:
+            moving = self.follow_panel(now, dt) or moving
+        if not self.bar_shown and self.morph == 1:
             moving = self.draw_mini(now, dt) or moving
 
         moving = self.marks.step(now) or moving
-        shown = self.own + self.marks.windows()
+        shown = self.all_windows()
         if shown != self.hwnds:
             self.hwnds = shown
-        self.cursor.typing = (int(now * 1.3 % 1 * art.DOTS) if win.animations() else 0) if self.status == "Typing" else None
-        if self.cursor.typing is not None:
+        if self.status == "Typing":
             self.ensure_cursor()
-        on = self.load is not None or self.captions.showing() or self.cursor.path
-        self.cursor.step(dt, 1 if on else 0, self.brain.busy and not self.cursor.path, self.load)
+        on = self.work_at is not None or self.captions.showing() or self.cursor.path
+        self.cursor.step(dt, 1 if on else 0, self.brain.busy and not self.cursor.path, self.look)
         m = px(art.BAR_M)
         own = (self.bx + m, self.by, self.bx + art.WINDOW[0] - m, self.by + self.bottom) if self.bar_shown else \
             (self.bx + art.WINDOW[0] // 2 - px(70), self.by, self.bx + art.WINDOW[0] // 2 + px(70), self.by + self.bottom)
-        self.captions.step(dt, self.cursor.pos, self.bounds(), own)
+        if self.pick_open and self.pick.at:
+            (x, y), (wd, h) = self.pick.at, panel.size(self.problem, self.choosing is not None, keys.label(self.hold.combo), self.pick_key[-1])
+            own = min(own[0], x), min(own[1], y), max(own[2], x + wd + 2 * m), max(own[3], y + h + 2 * m)
+        moving = self.crew.step(now, dt, self.bx + art.WINDOW[0] / 2, self.by + self.bottom, self.screen_at((self.bx + art.WINDOW[0] / 2, self.by + m)),
+                                self.pick_open > 0 and "panel" in over) or moving
+        if row := self.crew.box():
+            own = min(own[0], row[0]), min(own[1], row[1]), max(own[2], row[2]), max(own[3], row[3])
+        self.captions.step(dt, self.cursor.pos, self.bounds(), own, self.crew.taken if self.captions.place == "cursor" else None)
         return bool(on or moving or self.cursor.alpha > 0.01 or self.captions.alpha > 0.01 or self.drag
                     or self.mic != "off" or 0 < self.opened < 1)
 
     def bounds(self):
         """The screen Claude's cursor is on."""
-        x, y = self.cursor.pos or (0, 0)
+        return self.screen_at(self.cursor.pos)
+
+    def screen_at(self, spot):
+        x, y = spot or (0, 0)
         every = self.all_screens()
         return next((s for s in every if s[0] <= x < s[2] and s[1] <= y < s[3]), every[0])
 

@@ -2,6 +2,7 @@
 import json
 import sys
 
+import link
 from link import call
 
 X = {"type": "integer", "description": "Pixels from the left of the latest screenshot"}
@@ -69,12 +70,20 @@ TOOLS = [
     tool("confirm", "Ask the user to allow one specific action, and wait for the answer.",
          {"question": {"type": "string", "description": "Exactly what will happen, under 90 characters"}},
          ("question",)),
+    tool("swarm", "Start several agents that work at the same time, each with its own cursor. Only when the user asks for more than one "
+         "agent. Give exactly as many tasks as they asked for agents.",
+         {"tasks": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string"},
+                    "description": "One for each agent: its own part of the work, complete in itself. The agents don't see this "
+                                   "conversation or each other, so name the app, site, file and details."}}, ("tasks",)),
+    tool("stop_agents", "Stop one of the agents you started, or all of them, when the user asks.",
+         {"who": {"type": "string", "description": "The agent's name, such as Blue Cap, or all"}}, ("who",)),
 ]
+AGENTS_LACK = {"swarm", "stop_agents", "captions", "guide"}     # only Claude itself has these
 NAMES = {t["name"] for t in TOOLS}
 
 
 def run(name, args):
-    if name not in NAMES:
+    if name not in NAMES or link.agent and name in AGENTS_LACK:
         raise RuntimeError(f"No tool called {name}")
     out = call(name, **args)
     content = [{"type": "text", "text": out["text"]}]
@@ -89,7 +98,7 @@ def handle(msg):
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "bloom", "version": "1.0"}}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": [t for t in TOOLS if not link.agent or t["name"] not in AGENTS_LACK]}
     if method == "tools/call":
         try:
             return run(params["name"], params.get("arguments") or {})
@@ -99,6 +108,8 @@ def handle(msg):
 
 
 def main():
+    if sys.argv[1:2] == ["--agent"]:
+        link.agent = int(sys.argv[2])
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     for line in sys.stdin:
